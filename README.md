@@ -84,7 +84,7 @@ It uses the same Google connection as Drive, so enable the **Google Calendar API
 | `SETUP_CODE` | Optional. Required to create the first admin account when set. |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional fallbacks for keys normally entered in Settings. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Optional fallback for the Google sign-in client normally entered in Settings. |
-| `ADMIN_API_TOKEN` | Optional, 32 characters or more. Lets a script call the API as an admin with `Authorization: Bearer …`, for one-off maintenance. Unset it when you are done. |
+| `ADMIN_API_TOKEN` | Optional, 32 characters or more. Lets a script call the API as an admin with `Authorization: Bearer …`, for one-off maintenance. When you are done, call `POST /api/maintenance/close` with it (the token stops working at once) and unset the variable. |
 | `PORT` | Port to listen on (default 3000). |
 
 ## Deploy

@@ -311,6 +311,8 @@ Write it as short labelled sections in markdown, describing only what the exampl
 
 Quote short fragments from the examples as evidence, in their original language. Stay under 450 words.
 
+These examples are a sample, not the whole account. Describe the habits they show without turning gaps into bans: under **Never**, list only what the school plainly avoids on purpose, and do not forbid something just because these few posts had no occasion for it (a registration link in an invitation, a deadline in an admissions post, a question to the reader). Where a kind of post is missing from the sample (announcements and invitations, admissions and scholarships, another platform), say so in one line under the section it concerns instead of ruling on it. When a note says the line breaks were lost, do not describe line breaks.
+
 ${corpus}`,
       },
     ],

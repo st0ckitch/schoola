@@ -85,7 +85,10 @@ export function schoolKnowledge(schoolId: string): string {
   if (logos.length) text += bullet("Logos on file", logos.map((logo) => logo.label || logo.name).join("; "));
   if (school.brand_summary) text += `\nBrand guidelines (from the brandbook):\n${school.brand_summary.trim()}\n`;
 
-  if (school.voice_profile) text += `\n## Style guide (learned from the school's own published posts: follow it closely)\n${school.voice_profile.trim()}\n`;
+  if (school.voice_profile) {
+    text += `\n## Style guide (learned from the school's own published posts: follow it closely)\n${school.voice_profile.trim()}\n`;
+    text += `\nThe guide describes habits seen in a sample of posts, not rules for every case. When the purpose of a post needs something the sample did not show, the purpose wins: an invitation states its date, time and place and gives one clear next step; an admissions or scholarship post says how to apply and by when. The marketing team's house rules always come before the guide.\n`;
+  }
 
   const instructions = instructionsFor(schoolId);
   if (instructions.length) {

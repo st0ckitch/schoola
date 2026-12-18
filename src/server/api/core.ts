@@ -6,7 +6,7 @@ import crypto from "node:crypto";
 import { LANGUAGES } from "@/lib/constants";
 import { all, find, get, insert, list, remove, run, update } from "../db";
 import * as drive from "../drive";
-import { HttpError, badRequest, notFound, oneOf, publicOrigin, route } from "../http";
+import { HttpError, badRequest, maintenanceToken, notFound, oneOf, publicOrigin, route, tokenFingerprint } from "../http";
 import { activeJobs, describeError, getJob, recentJobs } from "../jobs";
 import { listCalendars } from "../calendar";
 import { mirrorStatus, queueMissingCopies, queueSchoolCalendar } from "../mirror";
@@ -415,6 +415,29 @@ route(
     run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0 WHERE drive_folder_owned = 1");
     logActivity({ user: ctx.user, type: "settings.connection", title: "Disconnected the Google account" });
     return { providers: providerStatus() };
+  },
+  { admin: true },
+);
+
+// ---- Maintenance access --------------------------------------------------------------
+
+/**
+ * Closes the maintenance access: the token in ADMIN_API_TOKEN stops working at once, without a
+ * restart. Putting a different token in the variable opens it again.
+ */
+route(
+  "POST",
+  "maintenance/close",
+  (ctx) => {
+    const token = maintenanceToken();
+    if (!token) return { closed: true, note: "No maintenance token is set." };
+    run(
+      "INSERT INTO settings (key, value, updated_at) VALUES ('automation_closed', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at",
+      JSON.stringify(tokenFingerprint(token)),
+      now(),
+    );
+    logActivity({ user: ctx.user, type: "settings.connection", title: "Closed the maintenance access" });
+    return { closed: true };
   },
   { admin: true },
 );

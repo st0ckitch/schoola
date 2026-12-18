@@ -1,6 +1,7 @@
 import crypto from "node:crypto";
 import type { User } from "@/lib/types";
 import { currentUser } from "./auth";
+import { get } from "./db";
 import { describeError } from "./jobs";
 
 export class HttpError extends Error {
@@ -42,18 +43,30 @@ interface Route {
   options: RouteOptions;
 }
 
+/** The maintenance token in use, if one is set. */
+export function maintenanceToken(): string | null {
+  const token = process.env.ADMIN_API_TOKEN?.trim();
+  return token && token.length >= 32 ? token : null;
+}
+
+export const tokenFingerprint = (token: string) => crypto.createHash("sha256").update(token).digest("hex");
+
 /**
  * Lets a script act as an admin: `Authorization: Bearer <ADMIN_API_TOKEN>`. Off unless the
- * variable is set to at least 32 characters. Meant for one-off maintenance; unset it afterwards.
+ * variable is set to at least 32 characters. Meant for one-off maintenance: close it afterwards
+ * (POST maintenance/close stops that token at once, without a restart) and unset the variable.
  */
 function automationUser(req: Request): User | null {
-  const expected = process.env.ADMIN_API_TOKEN?.trim();
-  if (!expected || expected.length < 32) return null;
+  const expected = maintenanceToken();
+  if (!expected) return null;
   const header = req.headers.get("authorization");
   if (!header?.startsWith("Bearer ")) return null;
   const given = Buffer.from(header.slice(7).trim());
   const wanted = Buffer.from(expected);
   if (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) return null;
+  // A token that was closed from inside the workspace stays closed, whatever the variable says.
+  const closed = get<{ value: string }>("SELECT value FROM settings WHERE key = 'automation_closed'")?.value;
+  if (closed && closed === JSON.stringify(tokenFingerprint(expected))) return null;
   return { id: "automation", email: "automation@workspace", name: "Automation", role: "admin", created_at: "", last_login_at: null };
 }
 
