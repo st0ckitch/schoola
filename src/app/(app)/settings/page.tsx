@@ -1,23 +1,25 @@
 "use client";
 
-import { CalendarDays, Cpu, FolderSync, Palette, UserRound, Users } from "lucide-react";
+import { CalendarDays, Cpu, DatabaseBackup, FolderSync, Palette, UserRound, Users } from "lucide-react";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import { useApp } from "@/components/providers";
 import { BrandSettings } from "@/components/settings/brand";
 import { ModelsSettings } from "@/components/settings/models";
 import { SourcesSettings } from "@/components/settings/sources";
+import { DataSettings } from "@/components/settings/data";
 import { AccountSettings, PlanningSettings, TeamSettings } from "@/components/settings/workspace";
 import { PageHeader } from "@/components/shell";
 import { cn } from "@/lib/cn";
 
 const TABS = [
   { id: "brand", label: "Schools and brand", hint: "Profiles, brandbooks, logos", icon: Palette },
-  { id: "sources", label: "Knowledge sources", hint: "Google Drive folders", icon: FolderSync },
+  { id: "sources", label: "Google Drive", hint: "Where events and uploads are saved", icon: FolderSync },
   { id: "models", label: "AI models", hint: "Keys and which model does what", icon: Cpu },
   { id: "planning", label: "Planning", hint: "Time zone, cadence, platforms", icon: CalendarDays },
   { id: "team", label: "Team", hint: "Who can sign in", icon: Users },
   { id: "account", label: "Account", hint: "Your name and password", icon: UserRound },
+  { id: "data", label: "Data", hint: "Start again with a clean slate", icon: DatabaseBackup },
 ] as const;
 type TabId = (typeof TABS)[number]["id"];
 
@@ -38,7 +40,7 @@ function SettingsPage() {
 
   return (
     <>
-      <PageHeader title="Settings" subtitle="Set up what the brain knows and how it works: the schools' brand kits, where events come from, and which AI model handles each job." />
+      <PageHeader title="Settings" subtitle="Set up what the brain knows and how it works: the schools' profiles and brand kits, the Google Drive copy, and which AI model handles each job." />
       <div className="flex min-h-0 flex-1 gap-8 px-8 pt-6">
         <nav className="w-[232px] shrink-0 space-y-1">
           {TABS.map((item) => (
@@ -66,6 +68,7 @@ function SettingsPage() {
             {tab === "planning" ? <PlanningSettings /> : null}
             {tab === "team" ? <TeamSettings /> : null}
             {tab === "account" ? <AccountSettings /> : null}
+            {tab === "data" ? <DataSettings /> : null}
           </div>
         </div>
       </div>

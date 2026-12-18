@@ -238,10 +238,10 @@ export function ModelsSettings() {
         <Row task="Watching video" detail="Logs each clip shot by shot, with timecodes and usable soundbites." engine={geminiTag}>
           <ModelSelect value={models.video} options={geminiText} onChange={setModel("video")} disabled={!isAdmin} />
         </Row>
-        <Row task="Looking at photos" detail="Describes each photo, rates it and notes where the subject sits." engine={claudeTag}>
+        <Row task="Looking at photos and screenshots" detail="Describes each event photo and reads the screenshots of published posts given as examples." engine={claudeTag}>
           <ModelSelect value={models.vision} options={claude} onChange={setModel("vision")} disabled={!isAdmin} />
         </Row>
-        <Row task="Reading events and brandbooks" detail="Turns Drive notes into event records and brandbooks into a brand kit; learns the voice from real posts." engine={claudeTag}>
+        <Row task="Reading events and brandbooks" detail="Turns Drive notes into event records and brandbooks into a brand kit; learns each school's style guide from its post examples." engine={claudeTag}>
           <ModelSelect value={models.extract} options={claude} onChange={setModel("extract")} disabled={!isAdmin} />
         </Row>
         <Row task="Ask the brain" detail="The chat in Brain." engine={claudeTag}>

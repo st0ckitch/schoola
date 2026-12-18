@@ -7,7 +7,7 @@ import * as React from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
 import { SchoolDot, SchoolTag, StatusPill } from "@/components/brand";
-import { PlatformToggles } from "@/components/idea-sheet";
+import { LanguageChoice, PlatformToggles, defaultLanguage } from "@/components/idea-sheet";
 import { MediaLightbox, MediaPicker, MediaTile } from "@/components/media";
 import { useApp, useRefresh } from "@/components/providers";
 import { PageHeader } from "@/components/shell";
@@ -22,14 +22,14 @@ import { shortDate, timeAgo } from "@/lib/format";
 
 function NewBrief({ open, eventId, ideaId, onClose, onCreated }: { open: boolean; eventId: string | null; ideaId: string | null; onClose: () => void; onCreated: (brief: Brief) => void }) {
   const { boot, current } = useApp();
-  const [form, setForm] = React.useState({ school_id: "", event_id: "", idea_id: "", title: "", deliverable: "reel", platforms: ["instagram", "facebook"] as Platform[], deadline: "", wishes: "", media_ids: [] as string[] });
+  const [form, setForm] = React.useState({ school_id: "", event_id: "", idea_id: "", title: "", deliverable: "reel", platforms: ["instagram", "facebook"] as Platform[], deadline: "", wishes: "", language: "", media_ids: [] as string[] });
   const [busy, setBusy] = React.useState(false);
   const { data: idea } = useSWR<Idea>(open && ideaId ? `ideas/${ideaId}` : null);
   const { data: preset } = useSWR<{ event: EventItem }>(open && eventId ? `events/${eventId}` : null);
   const { data: events } = useSWR<EventItem[]>(open && form.school_id ? `events?school=${form.school_id}&when=all` : null);
 
   React.useEffect(() => {
-    if (open) setForm({ school_id: current?.id ?? boot.schools[0]?.id ?? "", event_id: "", idea_id: "", title: "", deliverable: "reel", platforms: ["instagram", "facebook"], deadline: "", wishes: "", media_ids: [] });
+    if (open) setForm({ school_id: current?.id ?? boot.schools[0]?.id ?? "", event_id: "", idea_id: "", title: "", deliverable: "reel", platforms: ["instagram", "facebook"], deadline: "", wishes: "", language: "", media_ids: [] });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
   React.useEffect(() => {
@@ -54,7 +54,7 @@ function NewBrief({ open, eventId, ideaId, onClose, onCreated }: { open: boolean
     setBusy(true);
     const brief = await attempt(() =>
       api<Brief>("briefs", {
-        body: { ...form, event_id: form.event_id || null, idea_id: form.idea_id || null, deadline: form.deadline || null, specs: { aspect: deliverable.aspect, duration: deliverable.duration, platforms: form.platforms } },
+        body: { ...form, language: form.language || defaultLanguage(boot.schools.find((school) => school.id === form.school_id)), event_id: form.event_id || null, idea_id: form.idea_id || null, deadline: form.deadline || null, specs: { aspect: deliverable.aspect, duration: deliverable.duration, platforms: form.platforms } },
       }),
     );
     setBusy(false);
@@ -137,6 +137,9 @@ function NewBrief({ open, eventId, ideaId, onClose, onCreated }: { open: boolean
             <Input type="date" value={form.deadline} onChange={(event) => setForm({ ...form, deadline: event.target.value })} />
           </Field>
         </div>
+        <Field label="Language of the brief" hint="The production team reads it in this language">
+          <LanguageChoice both={false} value={form.language} school={boot.schools.find((school) => school.id === form.school_id)} onChange={(language) => setForm({ ...form, language })} />
+        </Field>
         <Field label="Working title" hint="optional">
           <Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder={`${events?.find((event) => event.id === form.event_id)?.title ?? "Event"}: ${deliverable.label}`} />
         </Field>

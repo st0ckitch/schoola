@@ -1,9 +1,20 @@
 import type { MediaType, Phase, Platform } from "./types";
 
+/** Most post examples the brain keeps per school. */
+export const MAX_EXAMPLES = 20;
+
 export const PLATFORMS: { id: Platform; label: string; limit: number; hashtagHint: string }[] = [
   { id: "instagram", label: "Instagram", limit: 2200, hashtagHint: "5–10 hashtags" },
   { id: "facebook", label: "Facebook", limit: 5000, hashtagHint: "0–3 hashtags" },
   { id: "linkedin", label: "LinkedIn", limit: 3000, hashtagHint: "3–5 hashtags" },
+];
+
+/** Content languages. "Both" writes the caption in the school's main language, then the other. */
+export const LANGUAGES = ["English", "Georgian"] as const;
+export const LANGUAGE_CHOICES = [
+  { value: "English", label: "English" },
+  { value: "Georgian", label: "ქართული" },
+  { value: "Both", label: "Both" },
 ];
 
 export const PLATFORM_LABEL: Record<Platform, string> = {

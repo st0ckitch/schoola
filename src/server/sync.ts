@@ -148,7 +148,7 @@ export interface SyncResult {
 export async function syncSchool(schoolId: string, job?: JobContext, user?: Pick<User, "id" | "name"> | null): Promise<SyncResult> {
   const school = find<School>("schools", schoolId);
   if (!school) throw new Error("School not found");
-  if (!school.drive_folder_id) throw new drive.DriveError(`No Drive folder is set for ${school.short_name}. Add one in Settings → Knowledge sources.`);
+  if (!school.drive_folder_id) throw new drive.DriveError(`No Drive folder is set for ${school.short_name}. Add one in Settings → Google Drive.`);
   const settings = getSettings();
   const today = todayIn(settings.timezone);
   const result: SyncResult = { events_new: 0, events_updated: 0, media_new: 0, media_removed: 0, folders: 0, warnings: [] };
@@ -170,11 +170,14 @@ export async function syncSchool(schoolId: string, job?: JobContext, user?: Pick
       const parsed = parseFolderName(item.folder.name, item.path, today);
       const photos = item.media.filter((file) => file.mimeType.startsWith("image/")).length;
       const videos = item.media.length - photos;
-      const notes = await readNotes(item.docs);
+      // An event made in the platform is described there; its own brief in the folder is not news.
+      const madeHere = current?.source === "manual";
+      const ownDoc = (current as (EventItem & { drive_doc_id?: string | null }) | null)?.drive_doc_id;
+      const notes = await readNotes(item.docs.filter((doc) => doc.id !== ownDoc));
       const notesChanged = !current || (current.drive_doc_text ?? "") !== notes;
 
       let info: Awaited<ReturnType<typeof extractEventInfo>> | null = null;
-      if (useAI && notesChanged && (notes || !current)) {
+      if (useAI && notesChanged && !madeHere && (notes || !current)) {
         try {
           info = await extractEventInfo({
             school,
@@ -228,7 +231,7 @@ export async function syncSchool(schoolId: string, job?: JobContext, user?: Pick
       } else {
         eventId = current.id;
         const patch: Record<string, unknown> = { ...always };
-        if (notesChanged) {
+        if (notesChanged && !madeHere) {
           // Fields the team edited by hand are theirs; everything else follows the folder.
           for (const [key, value] of Object.entries(fresh)) {
             if (current.locked.includes(key)) continue;
@@ -330,9 +333,11 @@ export function startScheduler() {
   g.__scholaScheduler = setInterval(() => {
     try {
       if (!drive.driveConfigured()) return;
-      const minutes = getSettings().drive.syncMinutes;
-      if (!minutes || minutes <= 0) return;
-      const schools = list<School>("schools", "SELECT * FROM schools WHERE drive_folder_id IS NOT NULL");
+      const settings = getSettings();
+      const minutes = settings.drive.syncMinutes;
+      if (!settings.drive.importEvents || !minutes || minutes <= 0) return;
+      // A folder the platform made for itself only ever holds what the platform put there.
+      const schools = list<School>("schools", "SELECT * FROM schools WHERE drive_folder_id IS NOT NULL AND drive_folder_owned = 0");
       for (const school of schools) {
         const last = school.last_sync_at ? new Date(school.last_sync_at).getTime() : 0;
         if (Date.now() - last >= minutes * 60_000) startSync(school.id, null);

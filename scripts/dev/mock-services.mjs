@@ -31,6 +31,7 @@ const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png",
 
 function indexDrive() {
   nodes.clear();
+  for (const node of written?.values?.() ?? []) nodes.set(node.id, node);
   const walk = (abs, id, name, parent) => {
     const stat = fs.statSync(abs);
     const ext = path.extname(name).toLowerCase();
@@ -47,6 +48,24 @@ function indexDrive() {
     if (fs.existsSync(abs)) walk(abs, id, school, null);
   }
 }
+
+// Folders and files the app writes (the copy of each event) live in memory and in a temp folder.
+const WRITE_DIR = path.join(process.env.MOCK_WRITE_DIR || path.join(FIXTURES, ".."), "drive-out");
+fs.mkdirSync(WRITE_DIR, { recursive: true });
+const written = new Map();
+const sessions = new Map();
+// Flip with /control?quota=1 to behave like a service account writing into a My Drive folder.
+const control = { quota: false, readonly: false };
+const newId = () => `w${crypto.randomBytes(13).toString("hex")}`;
+function addWritten(node) {
+  written.set(node.id, node);
+  nodes.set(node.id, node);
+  return node;
+}
+function quotaError(res) {
+  return json(res, 403, { error: { code: 403, message: "Service Accounts do not have storage quota. Leverage shared drives, or use OAuth delegation instead.", errors: [{ reason: "storageQuotaExceeded" }] } });
+}
+const usingService = (req) => (req.headers.authorization ?? "").includes("mock-drive-token");
 
 const dims = new Map();
 async function driveMeta(node) {
@@ -91,23 +110,96 @@ async function handleDrive(req, res, url) {
     res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buffer.length });
     return res.end(buffer);
   }
+  if (p === "/drive/v3/about") return json(res, 200, { user: { emailAddress: "marketing.team@example.com", displayName: "Marketing Team" } });
+
+  // ---- writing ----
+  if (p === "/drive/v3/files" && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString("utf8"));
+    const parent = body.parents?.[0] ?? null;
+    if (parent && !nodes.has(parent)) return json(res, 404, { error: { message: `File not found: ${parent}` } });
+    if (control.readonly) return json(res, 403, { error: { code: 403, message: "The user does not have sufficient permissions for this file.", errors: [{ reason: "insufficientFilePermissions" }] } });
+    const id = newId();
+    const abs = path.join(WRITE_DIR, id);
+    fs.mkdirSync(abs, { recursive: true });
+    const node = addWritten({ id, name: body.name, abs, parent, dir: true, size: 0, mime: "application/vnd.google-apps.folder", modified: new Date().toISOString() });
+    return json(res, 200, await driveMeta(node));
+  }
+  if (p === "/upload/drive/v3/files" && req.method === "POST" && url.searchParams.get("uploadType") === "resumable") {
+    const body = JSON.parse((await readBody(req)).toString("utf8"));
+    if (control.quota && usingService(req)) return quotaError(res);
+    const id = newId();
+    sessions.set(id, { id, name: body.name, parent: body.parents?.[0] ?? null, mime: req.headers["x-upload-content-type"] ?? "application/octet-stream", total: Number(req.headers["x-upload-content-length"] ?? 0), received: 0, abs: path.join(WRITE_DIR, `${id}${path.extname(body.name)}`) });
+    fs.writeFileSync(sessions.get(id).abs, "");
+    res.writeHead(200, { Location: `${ORIGIN}/gdrive/upload/session/${id}`, "Content-Length": 0 });
+    return res.end();
+  }
+  const session = p.match(/^\/upload\/session\/([^/]+)$/);
+  if (session && req.method === "PUT") {
+    const upload = sessions.get(session[1]);
+    if (!upload) return json(res, 404, { error: { message: "Upload session not found" } });
+    const chunk = await readBody(req);
+    fs.appendFileSync(upload.abs, chunk);
+    upload.received += chunk.length;
+    if (upload.received < upload.total) {
+      res.writeHead(308, { Range: `bytes=0-${upload.received - 1}`, "Content-Length": 0 });
+      return res.end();
+    }
+    sessions.delete(upload.id);
+    const node = addWritten({ id: upload.id, name: upload.name, abs: upload.abs, parent: upload.parent, dir: false, size: upload.received, mime: upload.mime, modified: new Date().toISOString() });
+    return json(res, 200, await driveMeta(node));
+  }
+  if (p === "/upload/drive/v3/files" && req.method === "POST" && url.searchParams.get("uploadType") === "multipart") {
+    if (control.quota && usingService(req)) return quotaError(res);
+    const raw = (await readBody(req)).toString("utf8");
+    const boundary = (req.headers["content-type"] ?? "").match(/boundary=(.+)$/)?.[1];
+    const parts = raw.split(`--${boundary}`).map((part) => part.split("\r\n\r\n").slice(1).join("\r\n\r\n").replace(/\r\n$/, ""));
+    const meta = JSON.parse(parts[1]);
+    const id = newId();
+    const abs = path.join(WRITE_DIR, `${id}.gdoc`);
+    fs.writeFileSync(abs, parts[2] ?? "");
+    const node = addWritten({ id, name: meta.name, abs, parent: meta.parents?.[0] ?? null, dir: false, size: (parts[2] ?? "").length, mime: "application/vnd.google-apps.document", modified: new Date().toISOString() });
+    return json(res, 200, await driveMeta(node));
+  }
+  const content = p.match(/^\/upload\/drive\/v3\/files\/([^/]+)$/);
+  if (content && req.method === "PATCH") {
+    const node = nodes.get(decodeURIComponent(content[1]));
+    if (!node) return json(res, 404, { error: { message: "File not found" } });
+    fs.writeFileSync(node.abs, await readBody(req));
+    node.modified = new Date().toISOString();
+    return json(res, 200, await driveMeta(node));
+  }
+
   if (p === "/drive/v3/files") {
-    const parent = url.searchParams.get("q")?.match(/'([^']+)' in parents/)?.[1];
+    const q = url.searchParams.get("q") ?? "";
+    const parent = q.match(/'([^']+)' in parents/)?.[1];
     if (!nodes.has(parent)) return json(res, 404, { error: { message: `File not found: ${parent}` } });
+    const name = q.match(/name = '((?:[^'\\]|\\.)*)'/)?.[1]?.replace(/\\(.)/g, "$1");
     const files = [];
-    for (const node of nodes.values()) if (node.parent === parent) files.push(await driveMeta(node));
+    for (const node of nodes.values()) if (node.parent === parent && !node.trashed && (name === undefined || node.name === name)) files.push(await driveMeta(node));
     return json(res, 200, { files });
   }
   const file = p.match(/^\/drive\/v3\/files\/([^/]+)(\/export)?$/);
   if (file) {
     const node = nodes.get(decodeURIComponent(file[1]));
-    if (!node) return json(res, 404, { error: { message: "File not found" } });
+    if (!node || node.trashed) return json(res, 404, { error: { message: "File not found" } });
+    if (req.method === "PATCH") {
+      const body = JSON.parse((await readBody(req)).toString("utf8"));
+      if (body.name) node.name = body.name;
+      if (body.trashed) node.trashed = true;
+      return json(res, 200, await driveMeta(node));
+    }
     if (file[2]) {
       res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
-      return res.end(fs.readFileSync(node.abs, "utf8"));
+      return res.end(fs.readFileSync(node.abs, "utf8").replace(/<[^>]+>/g, " ").replace(/\s+/g, " ").trim());
     }
     if (url.searchParams.get("alt") === "media") return sendFile(req, res, node.abs, node.mime);
-    return json(res, 200, await driveMeta(node));
+    const meta = await driveMeta(node);
+    if ((url.searchParams.get("fields") ?? "").includes("capabilities")) {
+      meta.capabilities = { canAddChildren: !control.readonly };
+      // Folders the service account reads are in a shared drive unless the quota switch is on.
+      if (!control.quota) meta.driveId = "mock-shared-drive";
+    }
+    return json(res, 200, meta);
   }
   json(res, 404, { error: { message: "Unknown Drive endpoint" } });
 }
@@ -313,6 +405,24 @@ function copy(text) {
     };
   }
   const short = revised ? " (shorter version)" : "";
+  const georgian = /- Language: Georgian/.test(text);
+  const both = /- Language: (Georgian and English|English and Georgian)/.test(text);
+  if (georgian && !both) {
+    out.title = `${subject} (ქართულად)`;
+    out.headline = "სცენა მზად არის";
+    out.cta = "გელოდებით";
+    if (out.slides.length) out.slides = out.slides.map((slide, i) => ({ title: ["სცენა მზად არის", "ყველაფერი მზადებით იწყება", "ყველას თავისი როლი აქვს", "წამი, როცა ყველაფერი ერთიანდება", "და გრძნობა ამის შემდეგ", "მადლობა, რომ ჩვენთან იყავით"][i] ?? slide.title, body: "ჩვენი მოსწავლეები, ერთად." }));
+    if (out.video) out.video = { ...out.video, cover_text: "სცენა მზად არის", beats: out.video.beats.map((beat) => ({ ...beat, on_screen_text: beat.on_screen_text ? "კვირების შრომა" : "" })) };
+  }
+  const ka = (platform) => `🎉 ${subject}: სცენა მზად არის!\n\nჩვენი მოსწავლეები კვირების განმავლობაში ემზადებოდნენ და მზად არიან, გაგიზიაროთ ეს დღე.${where ? `\n\n📍 ${where}` : ""}\n\nგელოდებით! 👉${platform === "linkedin" ? "" : ""}${short}`;
+  if (georgian) {
+    for (const platform of ["instagram", "facebook", "linkedin"]) {
+      if (!wanted.includes(platform)) continue;
+      const english = `${theme.headline} ${detail}.${where ? ` ${where}.` : ""}`;
+      out[platform] = { caption: both ? `${ka(platform)}\n\n${english}` : ka(platform), hashtags: [tag, ...theme.tags.slice(0, 2), "#Tbilisi"] };
+    }
+    return out;
+  }
   if (wanted.includes("instagram")) {
     out.instagram = {
       caption: `${theme.headline} ✨\n\n${detail}.${where ? `\n\n📍 ${where}` : ""}\n\n${theme.cta}: link in bio.${short}`,
@@ -401,7 +511,7 @@ h1{font-size:${px(96)}}p{font-size:${px(38)};line-height:1.35;margin:${px(26)} 0
       const n = slide.n;
       const dots = `<div class="dots">${Array.from({ length: Math.min(total, 8) }, (_, d) => `<i${d === n - 1 ? ' class="on"' : ""}></i>`).join("")}</div>`;
       const photo = photos.length ? photos[(n - 1) % photos.length] : null;
-      const html = n === 1 ? cover(slide.title, slide.body, "Swipe →", photo, dots) : n === total ? closing(slide.title, slide.body, cta, dots) : split(slide.title, slide.body, photo, n, dots, n % 2 === 1);
+      const html = n === 1 ? cover(slide.title, slide.body, "Swipe →", photo, dots) : n === total && !/does not show any of the event's photographs/.test(text) ? closing(slide.title, slide.body, cta, dots) : split(slide.title, slide.body, photo, n, dots, n % 2 === 1);
       blocks.push(`<visual index="${i + 1}" note="${n === 1 ? "Cover: full-bleed photo with the promise in large type" : n === total ? "Closing slide on brand colour with the call to action" : "Photo-led slide, one moment and one line"}">\n${html}\n</visual>`);
     });
   } else {
@@ -498,6 +608,22 @@ function chat(body, text) {
 
 const VOICE = `**Personality.** Warm, proud and specific; a school that enjoys its pupils.\n**Openings.** A short statement of the moment, never a question. Often five words or fewer.\n**Length.** Two or three short paragraphs on Instagram, a little longer on Facebook.\n**Structure.** Moment, then what it meant, then one next step.\n**Vocabulary.** "pupils", "our community", "proud", year groups rather than names.\n**Emoji.** One or two, always at the end of a line.\n**Hashtags.** The school tag first, then three to five topical ones, on the last line.\n**Calls to action.** One per post, phrased as an invitation.\n**Language.** English first; Georgian for community announcements.\n**Never.** Exclamation-heavy hype, full names of pupils, more than one link.`;
 
+const STYLE = `**Voice** – Warm, proud and concrete. The school speaks as "we" and puts pupils first.\n**How posts open** – With the moment itself and one emoji: "🎄 ზამთრის კონცერტი უკვე ამ პარასკევს!", "🏆 გილოცავთ, მე-9 კლასელებო!"\n**Structure and length** – Three short paragraphs separated by blank lines; details (date, place) on their own line with 📍 or 🗓.\n**Copywriting techniques** – Direct address to parents, a concrete number or name of a year group, a closing invitation.\n**Vocabulary** – "ჩვენი მოსწავლეები", "გელოდებით", "ერთად"; never "უნიკალური" or "საუკეთესო".\n**Emoji** – Two to four per post: one opening the first line, the rest as line markers (📍 🗓 👉). None mid-sentence.\n**Hashtags** – Three or four at the very end on one line; #BGA always first, then the event tag, then #Tbilisi.\n**Calls to action** – "გელოდებით!" or a link invitation with 👉.\n**Language** – Georgian for community posts; English only for names of programmes.\n**Never** – No long paragraphs, no hashtags inside sentences, no pupils' surnames.`;
+
+// What a screenshot of a published post "says". The image itself is not read here.
+const SCREENSHOTS = [
+  { caption: "🎄 ზამთრის კონცერტი უკვე ამ პარასკევს!\n\nჩვენი მოსწავლეები კვირების განმავლობაში ემზადებოდნენ და მზად არიან, გაგიზიარონ მუსიკა, რომელიც გულით შეასრულეს.\n\n🗓 20 დეკემბერი, 18:30\n📍 მთავარი დარბაზი\n\nგელოდებით! 👉\n\n#BGA #WinterConcert #Tbilisi", language: "Georgian", media_type: "static", visual_notes: "Full photo of the choir on stage; a blue panel on the right with a bold white title in capitals; white logo bottom left." },
+  { caption: "🏆 გილოცავთ, მე-9 კლასელებო!\n\nმეცნიერების კვირეულზე წარმოდგენილმა ქარის ტურბინამ ჟიურის პირველი ადგილი დაიმსახურა.\n\nვამაყობთ თქვენი შრომით და ცნობისმოყვარეობით. 👏\n\n#BGA #ScienceFair #Tbilisi", language: "Georgian", media_type: "carousel", visual_notes: "Carousel cover: pupils around a model turbine, photo cropped in a flower shape on white, small blue lion symbol bottom left." },
+  { caption: "Open Day at BGA 🎓\n\nMeet our teachers, walk the campus by Lisi Lake and see a school day for yourself.\n\n🗓 Saturday 17 January, 11:00\n👉 Register through the link in bio\n\n#BGA #OpenDay #BritishEducation #Tbilisi", language: "English", media_type: "static", visual_notes: "Solid blue background with a large white capital headline and a small italic line; white symbol bottom right." },
+];
+let screenshotCount = 0;
+function screenshot(body) {
+  const hasImage = (body.messages ?? []).some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "image"));
+  if (!hasImage) return { is_post: false, caption: "", platform: "unknown", media_type: "unknown", language: "", visual_notes: "" };
+  const sample = SCREENSHOTS[screenshotCount++ % SCREENSHOTS.length];
+  return { is_post: true, caption: sample.caption, platform: "instagram", media_type: sample.media_type, language: sample.language, visual_notes: sample.visual_notes };
+}
+
 function answerClaude(body) {
   const system = Array.isArray(body.system) ? body.system.map((b) => b.text).join("\n") : body.system ?? "";
   const user = (body.messages ?? [])
@@ -511,11 +637,12 @@ function answerClaude(body) {
     if (props.focal_x) return JSON.stringify(imageInfo(user));
     if (props.heading_font) return JSON.stringify(brandInfo(user));
     if (props.instagram) return JSON.stringify(copy(user));
+    if (props.is_post) return JSON.stringify(screenshot(body));
     return "{}";
   }
   if (user.includes('<visual index="N"')) return visuals(user);
   if (user.includes("Write a production brief")) return brief(user);
-  if (user.includes("voice profile")) return VOICE;
+  if (/style guide|voice profile/.test(user)) return /Georgian|ქართ|[ა-ჰ]/.test(user) ? STYLE : VOICE;
   return chat(body, text);
 }
 
@@ -622,8 +749,29 @@ http
     const url = new URL(req.url, ORIGIN);
     try {
       if (url.pathname === "/gtoken") {
-        await readBody(req);
+        const form = new URLSearchParams((await readBody(req)).toString("utf8"));
+        const grant = form.get("grant_type");
+        if (grant === "authorization_code") {
+          if (form.get("code") !== "mock-code") return json(res, 400, { error: "invalid_grant", error_description: "Bad code" });
+          return json(res, 200, { access_token: "mock-google-token", refresh_token: "mock-refresh-token", expires_in: 3600, token_type: "Bearer" });
+        }
+        if (grant === "refresh_token") {
+          if (form.get("refresh_token") !== "mock-refresh-token") return json(res, 400, { error: "invalid_grant", error_description: "Token has been expired or revoked." });
+          return json(res, 200, { access_token: "mock-google-token", expires_in: 3600, token_type: "Bearer" });
+        }
         return json(res, 200, { access_token: "mock-drive-token", expires_in: 3600, token_type: "Bearer" });
+      }
+      // Google's sign-in page: this stand-in agrees straight away.
+      if (url.pathname === "/gauth") {
+        const back = new URL(url.searchParams.get("redirect_uri"));
+        back.searchParams.set("code", "mock-code");
+        back.searchParams.set("state", url.searchParams.get("state") ?? "");
+        res.writeHead(302, { Location: back.toString() });
+        return res.end();
+      }
+      if (url.pathname === "/control") {
+        for (const key of Object.keys(control)) if (url.searchParams.has(key)) control[key] = url.searchParams.get(key) === "1";
+        return json(res, 200, { ...control, written: [...written.values()].filter((node) => !node.trashed).map((node) => ({ id: node.id, name: node.name, parent: node.parent, dir: node.dir, size: node.size })) });
       }
       if (url.pathname === "/reindex") {
         indexDrive();

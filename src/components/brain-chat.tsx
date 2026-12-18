@@ -143,7 +143,7 @@ export function BrainChat({ threadId, onThread }: { threadId: string | null; onT
                 <Sparkles className="size-6 text-violet-ink" />
               </span>
               <h2 className="text-[22px] font-[450] tracking-[-0.02em]">Ask the brain</h2>
-              <p className="mt-2 text-[14px] leading-relaxed text-muted">It has read the events, the media notes, the house rules, the brand kit and the real posts for {scope}.</p>
+              <p className="mt-2 text-[14px] leading-relaxed text-muted">It has read the events, the media notes, the house rules, the brand kit and the post examples for {scope}.</p>
               <div className="mt-6 grid w-full gap-2 sm:grid-cols-2">
                 {SUGGESTIONS.map((suggestion) => (
                   <button key={suggestion} onClick={() => send(suggestion)} className="rounded-2xl border border-line bg-surface px-4 py-3 text-left text-[13.5px] leading-snug text-ink-soft transition-colors hover:border-line-strong hover:text-ink">

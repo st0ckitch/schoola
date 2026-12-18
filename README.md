@@ -7,20 +7,20 @@ The marketing workspace for two sister schools, **BGA** (British-Georgian Academ
 | Module | What it does |
 | --- | --- |
 | **Overview** | Today at a glance: upcoming events, the posting rhythm, the share of video, what needs attention. |
-| **Knowledge Base** | Events with their purpose, notes and media, read from each school's Google Drive folder. Real published posts and the voice learned from them. The brand kit. Mark the events to highlight on social media. |
-| **Brain** | The team's own instructions (tone, platforms, hashtags, safeguarding…), editable in plain language and read before every task. Includes a chat with the brain. |
+| **Knowledge Base** | Events with their purpose, notes, photos and videos. Add an event here and drop in its media: large videos upload in pieces. Each event is copied into its own Google Drive folder. The brand kit. Mark the events to highlight on social media. |
+| **Brain** | The team's own instructions (tone, platforms, hashtags, safeguarding…), editable in plain language and read before every task. Post examples: up to 20 real posts per school, as screenshots or pasted text, from which the brain learns a style guide (copywriting techniques, emoji, hashtags). A chat with the brain. |
 | **Post Ideas** | Claude plans and schedules post ideas around the events. Highlighted events get a teaser, day-of coverage and a recap; video is always the first choice. Calendar and list views, drag to reschedule. |
-| **Post Generator** | Turns an idea (or a blank brief) into a post: a caption per platform for Instagram, Facebook and LinkedIn, and a visual. Copy only, or copy and visual. Static, carousel, reel and story formats, each with its own editable playbook. |
+| **Post Generator** | Turns an idea (or a blank brief) into a post: a caption per platform for Instagram, Facebook and LinkedIn, and a visual. English, Georgian or both. Copy only, or copy and visual. Static, carousel, reel and story formats, each with its own editable playbook. Visuals are always built on the event's own photos. |
 | **Brief Generator** | Production briefs for the video team. Gemini watches the selected footage and logs it with timecodes; Claude writes the brief from that log, the event and the team's wishes. |
 | **History** | Everything made and changed, who did it and when, plus a gallery of generated work. |
-| **Settings** | School profiles, brandbooks, logos and fonts; the Drive connection; API keys and which model does which job; team accounts. |
+| **Settings** | School profiles and facts, brandbooks, logos, patterns and fonts; the Drive connection; API keys and which model does which job; team accounts; a reset for clearing test data. |
 
 ### Which engine does what
 
 | Job | Engine (default) |
 | --- | --- |
 | Knowledge, planning, visual design, briefs, chat, reading brandbooks and photos | Claude (`claude-opus-5-5`) |
-| Copywriting | Gemini (`gemini-4-hydrogen`), switchable to Claude |
+| Copywriting | Gemini (`gemini-4-hydrogen`), switchable to Claude. If only one of the two is connected, that one writes. |
 | Watching video footage | Gemini |
 | Post visuals | Claude designs a layout from your real photos, logo and fonts; the browser exports it as a pixel-exact PNG and the text stays editable. Gemini image generation is available as an alternative engine. |
 
@@ -38,25 +38,33 @@ npm run dev
 Open http://localhost:3000. The first visit asks you to create the admin account. Then:
 
 1. **Settings → AI models**: paste an Anthropic API key and a Gemini API key.
-2. **Settings → Knowledge sources**: connect Google Drive (steps are on the page) and paste each school's events folder link.
-3. **Settings → Schools and brand**: fill in the profiles, upload logos and the brandbook, and let Claude read it.
-4. **Knowledge Base**: sync, then mark the events to highlight.
+2. **Settings → Schools and brand**: fill in the profiles, upload logos and the brandbook.
+3. **Brain → Post examples**: add screenshots or the text of real posts, then let the brain learn the style.
+4. **Knowledge Base → Add event**: describe the event and drop in its photos and videos. Mark the ones to highlight.
 5. **Post Ideas**: plan with the brain.
+6. Optional, **Settings → Google Drive**: connect Drive so every event and upload is copied there.
 
 Everything the app stores (SQLite database, uploads, caches) lives in `DATA_DIR`, `./data` by default.
 
-### How the Drive folder is read
+### Google Drive
+
+Events are made in the platform and copied to Drive, one folder per event:
 
 ```
-BGA Events/
+BGA events/
 ├─ 2026-12-21 Winter Concert/
-│  ├─ Event brief      (Google Doc, .txt, .md or .docx)
+│  ├─ Event brief      (Google Doc, written by the platform)
 │  ├─ Photos/
 │  └─ Videos/
 └─ 2027-01-09 Basketball Finals/
 ```
 
-Each sub-folder is an event. A date in the folder name is picked up. Documents inside become the event's notes; photos and videos anywhere inside become its media. Folders named after a year, term or month are treated as groupings. Drive is checked on a timer (30 minutes by default) and on demand. Fields edited by hand in the app are never overwritten by a later sync.
+There are two ways to connect, both under **Settings → Google Drive**:
+
+- **Google account.** Sign in once with Google. Works with an ordinary Drive, including a personal Gmail. The platform asks only for access to the files it creates (`drive.file`) and keeps its own folder per school. Needs an OAuth client from Google Cloud; the page shows the redirect address to register.
+- **Service account.** For a folder in a **shared drive**, with the service account added as Content manager. Google does not let a service account store files in an ordinary My Drive folder. In this mode, event folders and files that someone adds directly in Drive are also brought into the platform on the next sync (sub-folders named like "Photos" or "Videos" belong to their event; folders named after a year, term or month are groupings).
+
+Deleting an event made in the platform moves its Drive folder to Drive's bin.
 
 ## Configuration
 
@@ -66,6 +74,8 @@ Each sub-folder is an event. A date in the folder name is picked up. Documents i
 | `APP_SECRET` | Encrypts API keys saved in Settings. Any long random string. |
 | `SETUP_CODE` | Optional. Required to create the first admin account when set. |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional fallbacks for keys normally entered in Settings. |
+| `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Optional fallback for the Google sign-in client normally entered in Settings. |
+| `ADMIN_API_TOKEN` | Optional, 32 characters or more. Lets a script call the API as an admin with `Authorization: Bearer …`, for one-off maintenance. Unset it when you are done. |
 | `PORT` | Port to listen on (default 3000). |
 
 ## Deploy
@@ -90,7 +100,9 @@ src/components/          interface components
 src/server/              server code
   api/                   endpoints, grouped by module
   ai/                    Claude and Gemini clients, the knowledge context, and each AI task
-  sync.ts, drive.ts      Google Drive reading
+  drive.ts               Google Drive: reading, writing, sign-in
+  mirror.ts, sync.ts     copying events to Drive, and bringing Drive folders in
+  uploads.ts, reset.ts   uploads in pieces; clearing data with a safety copy
   pipeline.ts            background jobs: generation, planning, analysis
   db.ts, seed.ts         SQLite schema and first-run content
 scripts/build-fonts.mjs  copies the brand fonts into /public (runs with dev and build)

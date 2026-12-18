@@ -6,6 +6,7 @@ import { getSettings } from "../settings";
 import { todayIn, weekdayName } from "../util";
 import { type Block, type ClaudeMessage, claudeText, imageBlock, textBlock } from "./anthropic";
 import { describeMedia, eventBrief, playbookFor, roleFor, schoolKnowledge, workspaceKnowledge } from "./context";
+import { contentLanguage } from "./create";
 
 function footageLog(media: MediaItem[]): string {
   if (!media.length) return "No source files were selected.";
@@ -50,6 +51,7 @@ export async function writeBrief(request: BriefRequest, onText: (delta: string) 
   }
 
   const today = todayIn(settings.timezone);
+  const language = contentLanguage(brief.language, school).primary;
   let prompt = `Write a production brief for the video and photo team. They will work from this document alone, so it has to be complete, concrete and free of guesswork.
 
 PROJECT
@@ -96,6 +98,8 @@ Shots or interviews that are missing and would have to be filmed. Write "None" i
 ## 11. Deliverables and export specs
 ## 12. Open questions for marketing
 
+Language: write the whole brief in ${language}${language === "Georgian" ? ", in natural Georgian as a Georgian producer would write it; translate the section headings too, keep their numbers, and leave file names, timecodes and technical terms such as 9:16 or b-roll as they are" : ""}. On-screen text in the edit plan is in the language the finished piece will be published in.
+
 Rules: cite clips by file name and timecode exactly as logged above and never describe footage that is not in the log. Where a file was not reviewed, say so in section 6 and mark the affected rows of the edit plan "to confirm against footage". Keep it tight: an editor should be able to start work after one read.`;
   if (request.feedback?.trim() && brief.content.trim()) {
     prompt += `\n\nThis is a revision. The current brief is below, followed by the change request. Keep what was not asked to change.\n\nCURRENT BRIEF\n${brief.content}\n\nCHANGE REQUEST\n${request.feedback.trim()}`;
@@ -125,7 +129,7 @@ export async function brainReply(input: { schoolId: string | null; history: Chat
   }));
   const system = `${roleFor(settings.workspaceName)}
 
-Right now you are talking with a member of the marketing team in the workspace's Brain. Answer from the knowledge base. Lead with the answer, keep it short, and use light markdown (short lists, bold for the key item, tables for comparisons). When you are asked to draft content, write it in the house style straight away. If something is not in the knowledge base, say so and say what to add and where (events and media live in Knowledge Base, rules in Brain, the brand kit in Settings).`;
+Right now you are talking with a member of the marketing team in the workspace's Brain. Reply in the language they write to you in (Georgian or English). Answer from the knowledge base. Lead with the answer, keep it short, and use light markdown (short lists, bold for the key item, tables for comparisons). When you are asked to draft content, write it in the house style straight away. If something is not in the knowledge base, say so and say what to add and where (events and media live in Knowledge Base, rules in Brain, the brand kit in Settings).`;
   const result = await claudeText({ task: "brain", system, knowledge, maxTokens: 16000, messages, signal: input.signal }, input.onText);
   return { text: result.text, model: result.model };
 }

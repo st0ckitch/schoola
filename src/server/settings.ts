@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   effort: { planner: "high", visual: "high", brief: "high", brain: "medium" },
   planner: { postsPerWeek: 5, defaultPlatforms: ["instagram", "facebook", "linkedin"] },
-  drive: { syncMinutes: 30, aiExtract: true, autoAnalyzeImages: false },
+  drive: { syncMinutes: 30, aiExtract: true, autoAnalyzeImages: false, mirror: true, importEvents: true },
   refusalFallback: true,
 };
 
@@ -100,15 +100,22 @@ function decrypt(payload: string): string | null {
   }
 }
 
-export type SecretName = "anthropic" | "gemini" | "google_service_account";
+export type SecretName = "anthropic" | "gemini" | "google_service_account" | "google_oauth_client" | "google_oauth_token";
 
 const ENV_FALLBACK: Record<SecretName, string[]> = {
   anthropic: ["SCHOLA_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
   gemini: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   google_service_account: ["GOOGLE_SERVICE_ACCOUNT_JSON"],
+  google_oauth_client: [],
+  google_oauth_token: [],
 };
 
 function fromEnv(name: SecretName): string | null {
+  if (name === "google_oauth_client") {
+    const id = process.env.GOOGLE_OAUTH_CLIENT_ID?.trim();
+    const secret = process.env.GOOGLE_OAUTH_CLIENT_SECRET?.trim();
+    return id && secret ? JSON.stringify({ client_id: id, client_secret: secret }) : null;
+  }
   for (const key of ENV_FALLBACK[name]) {
     const value = process.env[key]?.trim();
     if (!value) continue;
@@ -156,10 +163,40 @@ export function serviceAccount(): { client_email: string; private_key: string } 
   return { client_email: parsed.client_email, private_key: parsed.private_key };
 }
 
+/** The OAuth client (from Google Cloud) that lets a person connect their own Google account. */
+export function oauthClient(): { client_id: string; client_secret: string } | null {
+  const parsed = parseJSON<{ client_id?: string; client_secret?: string } | null>(getSecret("google_oauth_client"), null);
+  return parsed?.client_id && parsed.client_secret ? { client_id: parsed.client_id, client_secret: parsed.client_secret } : null;
+}
+
+export interface GoogleConnection {
+  refresh_token: string;
+  email: string | null;
+  connected_at: string;
+}
+
+/** The Google account someone connected for saving files to Drive, if any. */
+export function googleConnection(): GoogleConnection | null {
+  const parsed = parseJSON<Partial<GoogleConnection> | null>(getSecret("google_oauth_token"), null);
+  return parsed?.refresh_token ? { refresh_token: parsed.refresh_token, email: parsed.email ?? null, connected_at: parsed.connected_at ?? "" } : null;
+}
+
 export function providerStatus(): ProviderStatus {
+  const service = secretInfo("google_service_account");
+  const google = googleConnection();
+  const clientSet = !!oauthClient();
+  // A connection only counts while the client that issued it is still configured.
+  const connected = !!google && clientSet;
   return {
     claude: secretInfo("anthropic"),
     gemini: secretInfo("gemini"),
-    drive: { ...secretInfo("google_service_account"), email: serviceAccount()?.client_email ?? null },
+    drive: {
+      set: service.set || connected,
+      source: connected ? "settings" : service.source,
+      hint: null,
+      email: serviceAccount()?.client_email ?? null,
+      mode: connected ? "google" : service.set ? "service" : null,
+      google: { clientSet, connected, email: connected ? google!.email : null },
+    },
   };
 }

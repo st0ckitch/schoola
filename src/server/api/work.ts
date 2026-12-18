@@ -24,6 +24,11 @@ function idList(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((item): item is string => typeof item === "string").slice(0, 60) : [];
 }
 
+/** "English", "Georgian" or "Both"; anything else means "use the school's default". */
+function languageOrNull(value: unknown): string | null {
+  return typeof value === "string" && /^(english|georgian|both)$/i.test(value.trim()) ? value.trim()[0].toUpperCase() + value.trim().slice(1).toLowerCase() : null;
+}
+
 function timeOrNull(value: unknown): string | null {
   return typeof value === "string" && /^\d{2}:\d{2}$/.test(value) ? value : null;
 }
@@ -86,6 +91,7 @@ route("POST", "ideas", async (ctx) => {
     caption_angle: body.caption_angle ?? null,
     media_ids: idList(body.media_ids),
     needs_production: !!body.needs_production,
+    language: languageOrNull(body.language),
     status: "scheduled",
     origin: "manual",
     created_by: ctx.user.id,
@@ -104,7 +110,10 @@ route("POST", "ideas/plan", async (ctx) => {
   const to = isISODate(body.to) ? body.to : addDays(from, 27);
   if (to < from) throw badRequest("The end of the range is before its start");
   if (addDays(from, 92) < to) throw badRequest("Plan at most three months at a time");
-  return startPlan({ school_id: body.school_id, from, to, event_ids: idList(body.event_ids), note: typeof body.note === "string" ? body.note.slice(0, 2000) : null, per_week: Number(body.per_week) || null }, ctx.user);
+  return startPlan(
+    { school_id: body.school_id, from, to, event_ids: idList(body.event_ids), note: typeof body.note === "string" ? body.note.slice(0, 2000) : null, per_week: Number(body.per_week) || null, language: languageOrNull(body.language) },
+    ctx.user,
+  );
 });
 
 route("GET", "ideas/:id", (ctx) => {
@@ -124,6 +133,7 @@ route("PATCH", "ideas/:id", async (ctx) => {
   if ("scheduled_on" in body) patch.scheduled_on = isISODate(body.scheduled_on) ? body.scheduled_on : null;
   if ("scheduled_time" in body) patch.scheduled_time = timeOrNull(body.scheduled_time);
   if ("event_id" in body) patch.event_id = body.event_id && find("events", body.event_id) ? body.event_id : null;
+  if ("language" in body) patch.language = languageOrNull(body.language);
   update("ideas", idea.id, { ...patch, updated_at: now() });
   // Keep the generated post's slot in step with the plan.
   if (idea.post_id && ("scheduled_on" in patch || "scheduled_time" in patch)) {
@@ -157,7 +167,7 @@ route("POST", "ideas/:id/post", async (ctx) => {
       media_type: idea.format,
       mode: body.mode === "copy" ? "copy" : "full",
       platforms: idea.platforms,
-      language: typeof body.language === "string" ? body.language : null,
+      language: languageOrNull(body.language) ?? idea.language,
       direction: typeof body.direction === "string" ? body.direction : null,
       media_ids: idea.media_ids,
       scheduled_on: idea.scheduled_on,
@@ -218,7 +228,7 @@ route("POST", "posts", async (ctx) => {
       media_type: oneOf(body.media_type, FORMATS, "Media type"),
       mode: oneOf(body.mode, ["copy", "full"] as const, "Output"),
       platforms: platformList(body.platforms, settings.planner.defaultPlatforms),
-      language: typeof body.language === "string" ? body.language.slice(0, 60) : null,
+      language: languageOrNull(body.language),
       direction: typeof body.direction === "string" ? body.direction.slice(0, 4000) : null,
       media_ids: idList(body.media_ids),
       scheduled_on: isISODate(body.scheduled_on) ? body.scheduled_on : null,
@@ -238,7 +248,8 @@ route("PATCH", "posts/:id", async (ctx) => {
   const post = find<Post>("posts", ctx.params.id);
   if (!post) throw notFound("Post not found");
   const body = await ctx.json();
-  const patch = pick(body, ["title", "copy", "direction", "language"]);
+  const patch = pick(body, ["title", "copy", "direction"]);
+  if ("language" in body) patch.language = languageOrNull(body.language);
   if ("status" in body) patch.status = oneOf(body.status, ["draft", "approved", "published"] as const, "Status");
   if ("mode" in body) patch.mode = oneOf(body.mode, ["copy", "full"] as const, "Output");
   if ("platforms" in body) patch.platforms = platformList(body.platforms, post.platforms);
@@ -360,6 +371,7 @@ route("POST", "briefs", async (ctx) => {
       platforms: platformList(body.specs?.platforms, ["instagram", "facebook"]),
     },
     wishes: typeof body.wishes === "string" ? body.wishes.slice(0, 8000) : null,
+    language: languageOrNull(body.language),
     media_ids: idList(body.media_ids),
     content: "",
     status: "generating",
@@ -385,6 +397,7 @@ route("PATCH", "briefs/:id", async (ctx) => {
   if (!brief) throw notFound("Brief not found");
   const body = await ctx.json();
   const patch = pick(body, ["title", "content", "wishes"]);
+  if ("language" in body) patch.language = languageOrNull(body.language);
   if ("status" in body) patch.status = oneOf(body.status, ["draft", "final"] as const, "Status");
   if ("deadline" in body) patch.deadline = isISODate(body.deadline) ? body.deadline : null;
   update("briefs", brief.id, { ...patch, updated_at: now() });

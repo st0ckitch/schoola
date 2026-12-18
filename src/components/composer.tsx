@@ -7,7 +7,7 @@ import useSWR from "swr";
 import type { Asset, EventItem, MediaType, Platform, Post } from "@/lib/types";
 import type { VisualFonts } from "@/lib/visual-doc";
 import { api, attempt } from "@/lib/client";
-import { FormatChoice, PlatformToggles } from "./idea-sheet";
+import { FormatChoice, LanguageChoice, PlatformToggles, defaultLanguage } from "./idea-sheet";
 import { MediaPicker } from "./media";
 import { useApp } from "./providers";
 import { Button, Field, Input, Modal, Notice, Segmented, Select, Textarea } from "./ui";
@@ -24,11 +24,6 @@ export function useVisualFonts(schoolId: string | null | undefined): VisualFonts
     }),
     [school, uploaded],
   );
-}
-
-export function languageOptions(languages: string[] | undefined): string[] {
-  const list = languages?.length ? languages : ["English"];
-  return list.length > 1 ? [...list, `${list[0]} + ${list[1]} (bilingual)`] : list;
 }
 
 interface Props {
@@ -70,17 +65,22 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
   }, [open, preset]);
 
   const school = boot.schools.find((item) => item.id === form.school_id);
-  const languages = languageOptions(school?.languages);
-  const copyEngine = boot.settings.models.copyProvider;
-  const copyReady = copyEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
+  // Copy goes to the engine chosen in Settings, or to the other one when only that one is connected.
+  const wanted = boot.settings.models.copyProvider;
+  const other = wanted === "gemini" ? "claude" : "gemini";
+  const copyEngine = !boot.providers[wanted].set && boot.providers[other].set ? other : wanted;
+  const copyReady = boot.providers[copyEngine].set;
   const visualReady = boot.settings.models.visualEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
-  const blocked = !copyReady || (form.mode === "full" && !visualReady);
+  const event = events?.find((item) => item.id === form.event_id);
+  // Visuals are always built on the event's own pictures, so an event without any cannot have one yet.
+  const noPhotos = form.mode === "full" && !!event && !(event.images || event.videos);
+  const blocked = !copyReady || (form.mode === "full" && !visualReady) || noPhotos;
 
   const submit = async () => {
     setBusy(true);
     const post = await attempt(() =>
       api<Post>("posts", {
-        body: { ...form, event_id: form.event_id || null, language: form.language || languages[0], scheduled_on: form.scheduled_on || null, scheduled_time: form.scheduled_time || null },
+        body: { ...form, event_id: form.event_id || null, language: form.language || defaultLanguage(school), scheduled_on: form.scheduled_on || null, scheduled_time: form.scheduled_time || null },
       }),
     );
     setBusy(false);
@@ -106,9 +106,13 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
       }
     >
       <div className="space-y-5">
-        {blocked ? (
+        {!copyReady || (form.mode === "full" && !visualReady) ? (
           <Notice tone="amber" action={<Link href="/settings?tab=models"><Button size="sm">Open settings</Button></Link>}>
-            {!copyReady ? `${copyEngine === "gemini" ? "Gemini" : "Claude"} writes the copy and is not connected yet.` : "The visual engine is not connected yet. Switch to copy only, or connect it."}
+            {!copyReady ? "No AI engine is connected yet, so nothing can be written." : "The visual engine is not connected yet. Switch to copy only, or connect it."}
+          </Notice>
+        ) : noPhotos ? (
+          <Notice tone="amber" action={<Link href={`/knowledge?event=${form.event_id}`}><Button size="sm">Open the event</Button></Link>}>
+            This event has no photos or videos yet. Visuals are always built on the event&apos;s own pictures: add some to the event, or switch to copy only.
           </Notice>
         ) : null}
         <div className="grid gap-4 sm:grid-cols-[170px_minmax(0,1fr)]">
@@ -143,11 +147,7 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
             />
           </Field>
           <Field label="Language">
-            <Select value={form.language || languages[0]} onChange={(event) => setForm({ ...form, language: event.target.value })}>
-              {languages.map((language) => (
-                <option key={language}>{language}</option>
-              ))}
-            </Select>
+            <LanguageChoice value={form.language} school={school} onChange={(language) => setForm({ ...form, language })} />
           </Field>
         </div>
         <Field label="Platforms" hint="A separate caption is written for each">
@@ -157,7 +157,7 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
           <Textarea rows={3} value={form.direction} onChange={(event) => setForm({ ...form, direction: event.target.value })} placeholder="What should this post do? Anything it must mention, the angle you want, who it is for." />
         </Field>
         {form.event_id ? (
-          <Field label="Media to use" hint="optional">
+          <Field label="Photos to use" hint="optional: the brain picks the event's best ones otherwise">
             <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} />
           </Field>
         ) : null}

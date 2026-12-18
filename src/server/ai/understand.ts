@@ -1,5 +1,6 @@
 // Tasks that turn raw material (folders, photos, videos, brandbooks, old posts) into knowledge.
 import fs from "node:fs";
+import sharp from "sharp";
 import { z } from "zod";
 import type { Asset, ImageAnalysis, ReferencePost, School, VideoAnalysis } from "@/lib/types";
 import { PLATFORM_LABEL } from "@/lib/constants";
@@ -213,38 +214,108 @@ export async function extractBrand(asset: Asset & { path: string }, school: Scho
   });
 }
 
-// ---- Voice from real posts -------------------------------------------------
+// ---- Post examples ---------------------------------------------------------
 
+const ScreenshotInfo = z.object({
+  is_post: z.boolean().describe("False when the image is not a screenshot or photo of a published social media post"),
+  caption: z
+    .string()
+    .describe("The post's caption copied character for character in its original language: wording, line breaks, emoji and hashtags. Leave out the interface around it (account name, like and comment counts, 'see more', timestamps, buttons). Empty string when no caption is visible"),
+  platform: z.enum(["instagram", "facebook", "linkedin", "unknown"]),
+  media_type: z.enum(["video", "carousel", "static", "story", "unknown"]).describe("What kind of post it is, judged from the interface: play button or reel layout, carousel dots, a single image, a story frame"),
+  language: z.string().describe("Language or languages of the caption, e.g. Georgian, English, Georgian and English"),
+  visual_notes: z.string().describe("Two or three sentences on the picture itself: layout, any words set on the image, colours, photo style, where the logo sits. Empty string when only text is visible"),
+});
+
+type ExampleRow = ReferencePost & { image_path: string | null; image_mime: string | null };
+
+/** Reads one screenshot of a published post and fills in its caption and visual notes. */
+export async function readPostScreenshot(id: string): Promise<void> {
+  const post = find<ExampleRow>("reference_posts", id);
+  if (!post?.image_path) throw new Error("Screenshot not found");
+  const school = find<School>("schools", post.school_id);
+  const settings = getSettings();
+  // Large enough for small caption text to stay legible, small enough to send quickly.
+  const image = await sharp(uploadPath(post.image_path), { failOn: "none" }).rotate().resize({ width: 1568, height: 1568, fit: "inside", withoutEnlargement: true }).flatten({ background: "#ffffff" }).jpeg({ quality: 88 }).toBuffer();
+  const info = await claudeJSON({
+    task: "vision",
+    system: roleFor(settings.workspaceName),
+    schema: ScreenshotInfo,
+    maxTokens: 6000,
+    effort: "low",
+    messages: [
+      {
+        role: "user",
+        content: [
+          imageBlock(image),
+          textBlock(`This is a screenshot of a post published by ${school?.name ?? "the school"}. The marketing team is giving it to you as an example of how the school really writes and designs its posts. Transcribe the caption exactly as published, in its original language and script (Georgian stays Georgian), and describe the visual.`),
+        ],
+      },
+    ],
+  });
+  if (!info.is_post && !info.caption.trim()) {
+    update("reference_posts", id, { status: "failed", error: "This does not look like a published post. Type the caption in by hand, or remove it." });
+    return;
+  }
+  update("reference_posts", id, {
+    caption: info.caption.trim(),
+    notes: info.visual_notes.trim() || null,
+    language: info.language.trim() || null,
+    ...(info.platform !== "unknown" ? { platform: info.platform } : {}),
+    ...(info.media_type !== "unknown" ? { media_type: info.media_type } : {}),
+    status: "ready",
+    error: info.caption.trim() ? null : "No caption was visible in the screenshot. You can type it in.",
+  });
+}
+
+/** Studies the school's post examples and writes the style guide every new caption follows. */
 export async function learnVoice(schoolId: string): Promise<string> {
   const school = find<School>("schools", schoolId);
   if (!school) throw new Error("School not found");
   const posts = list<ReferencePost>(
     "reference_posts",
-    "SELECT * FROM reference_posts WHERE school_id = ? ORDER BY pinned DESC, COALESCE(posted_at, created_at) DESC LIMIT 40",
+    "SELECT * FROM reference_posts WHERE school_id = ? AND status = 'ready' AND TRIM(caption) != '' ORDER BY pinned DESC, created_at DESC LIMIT 40",
     schoolId,
   );
-  if (posts.length < 3) throw new AIError("Add at least three real posts first, so there is enough to learn the style from.", "claude");
+  if (posts.length < 3) throw new AIError("Add at least three post examples with their text first, so there is enough to learn the style from.", "claude");
   const settings = getSettings();
   const corpus = posts
-    .map((post, index) => `--- Post ${index + 1} (${PLATFORM_LABEL[post.platform] ?? post.platform}${post.posted_at ? `, ${post.posted_at.slice(0, 10)}` : ""}) ---\n${clip(post.caption, 2200)}`)
+    .map((post, index) => {
+      const tag = [PLATFORM_LABEL[post.platform] ?? post.platform, post.media_type, post.posted_at?.slice(0, 10), post.pinned ? "marked as a model example" : null].filter(Boolean).join(", ");
+      return `--- Example ${index + 1} (${tag}) ---\n${clip(post.caption, 2400)}${post.notes ? `\n[How it looked: ${clip(post.notes, 400)}]` : ""}`;
+    })
     .join("\n\n");
   const { text } = await claudeText({
     task: "extract",
     system: roleFor(settings.workspaceName),
-    maxTokens: 6000,
+    maxTokens: 8000,
     effort: "medium",
     messages: [
       {
         role: "user",
-        content: `Below are ${posts.length} real posts published by ${school.name} (${school.short_name}). Study how they are written and produce a voice profile a copywriter could follow to write new posts that sound the same.
+        content: `Below are ${posts.length} real posts published by ${school.name} (${school.short_name}). Study how they are written and produce the style guide a copywriter will follow to write new posts that are indistinguishable from these.
 
-Cover, in short labelled lines: overall personality, how posts open, sentence and paragraph length, typical structure, vocabulary and phrases that recur, emoji habits, hashtag habits (which, how many, where), calls to action, language mix (English, Georgian, other) and how the platforms differ. End with three things this account never does. Stay under 280 words and describe only what the posts actually show.
+Write it as short labelled sections in markdown, describing only what the examples actually show:
+
+**Voice** – personality and attitude in two or three lines.
+**How posts open** – the kinds of first line used, with two short patterns quoted from the examples.
+**Structure and length** – the usual shape of a caption: how many paragraphs, sentence length, line breaks, lists.
+**Copywriting techniques** – the devices that recur: questions, direct address, storytelling, numbers, quotes, repetition, contrasts, how achievements and people are presented.
+**Vocabulary** – words and set phrases the school keeps using, and words it avoids.
+**Emoji** – which ones, how many per post, where they sit (start of line, end of sentence, as bullets), and when none are used.
+**Hashtags** – the hashtags that recur word for word, how many per post, where they are placed, and how they change by platform.
+**Calls to action** – how posts end and what they ask the reader to do.
+**Language** – which language each kind of post is written in, how Georgian and English are combined when both appear, and how names, dates and times are written.
+**Visual habits** – only if the examples include notes on how posts looked: text on images, layouts, colours.
+**Never** – three things this account never does.
+
+Quote short fragments from the examples as evidence, in their original language. Stay under 450 words.
 
 ${corpus}`,
       },
     ],
   });
   const profile = text.trim();
-  update("schools", schoolId, { voice_profile: profile, updated_at: now() });
+  update("schools", schoolId, { voice_profile: profile, voice_updated_at: now(), updated_at: now() });
   return profile;
 }

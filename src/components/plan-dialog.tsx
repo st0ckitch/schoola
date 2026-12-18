@@ -7,6 +7,7 @@ import type { EventItem, Job } from "@/lib/types";
 import { api, attempt, followJob } from "@/lib/client";
 import { cn } from "@/lib/cn";
 import { addDays, dateRange, plural, todayISO } from "@/lib/format";
+import { LanguageChoice, defaultLanguage } from "./idea-sheet";
 import { useApp } from "./providers";
 import { Button, Field, Input, Modal, Notice, Segmented, Textarea } from "./ui";
 
@@ -29,6 +30,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
   const [picked, setPicked] = React.useState<string[]>([]);
   const [perWeek, setPerWeek] = React.useState(boot.settings.planner.postsPerWeek);
   const [note, setNote] = React.useState("");
+  const [language, setLanguage] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const { data: target } = useSWR<{ event: EventItem }>(open && eventId ? `events/${eventId}` : null);
 
@@ -41,6 +43,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
     setScope("all");
     setPicked([]);
     setNote("");
+    setLanguage("");
     setPerWeek(boot.settings.planner.postsPerWeek);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -66,7 +69,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
 
   const submit = async () => {
     setBusy(true);
-    const job = await attempt(() => api<Job>("ideas/plan", { body: { school_id: schoolId, from, to, event_ids: scope === "pick" ? picked : [], note, per_week: perWeek } }));
+    const job = await attempt(() => api<Job>("ideas/plan", { body: { school_id: schoolId, from, to, event_ids: scope === "pick" ? picked : [], note, per_week: perWeek, language: language || defaultLanguage(school) } }));
     setBusy(false);
     if (!job) return;
     onClose();
@@ -169,6 +172,9 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
           ) : events && !events.length ? (
             <p className="mt-2 text-[12.5px] text-amber-ink">No events fall in this period, so there is little to plan around. Widen the period or add events first.</p>
           ) : null}
+        </Field>
+        <Field label="Language" hint="The ideas, and the posts made from them, are written in this language">
+          <LanguageChoice value={language} school={school} onChange={setLanguage} />
         </Field>
         <Field label="Note for the brain" hint="optional">
           <Textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="Anything specific for this plan? For example: push admissions around the Open Day, and keep the last week of term light." />

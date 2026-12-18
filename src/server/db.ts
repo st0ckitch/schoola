@@ -302,12 +302,48 @@ const MIGRATIONS: string[] = [
   );
   CREATE INDEX ai_calls_at ON ai_calls(at);
   `,
+  // 2: richer school profiles, post examples with screenshots, language per idea and brief,
+  // uploads in pieces, and the copy of each event in Google Drive.
+  `
+  ALTER TABLE schools ADD COLUMN name_local TEXT;
+  ALTER TABLE schools ADD COLUMN facts TEXT;
+  ALTER TABLE schools ADD COLUMN hashtags TEXT NOT NULL DEFAULT '[]';
+  ALTER TABLE schools ADD COLUMN voice_updated_at TEXT;
+  ALTER TABLE schools ADD COLUMN drive_folder_owned INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE assets ADD COLUMN sort INTEGER NOT NULL DEFAULT 0;
+  ALTER TABLE reference_posts ADD COLUMN image_path TEXT;
+  ALTER TABLE reference_posts ADD COLUMN image_mime TEXT;
+  ALTER TABLE reference_posts ADD COLUMN notes TEXT;
+  ALTER TABLE reference_posts ADD COLUMN language TEXT;
+  ALTER TABLE reference_posts ADD COLUMN status TEXT NOT NULL DEFAULT 'ready';
+  ALTER TABLE reference_posts ADD COLUMN error TEXT;
+  ALTER TABLE ideas ADD COLUMN language TEXT;
+  ALTER TABLE briefs ADD COLUMN language TEXT;
+  ALTER TABLE events ADD COLUMN drive_state TEXT;
+  ALTER TABLE events ADD COLUMN drive_error TEXT;
+  ALTER TABLE events ADD COLUMN drive_doc_id TEXT;
+  ALTER TABLE events ADD COLUMN drive_synced_at TEXT;
+  ALTER TABLE media ADD COLUMN drive_state TEXT;
+  ALTER TABLE media ADD COLUMN drive_error TEXT;
+  CREATE TABLE uploads (
+    id TEXT PRIMARY KEY,
+    event_id TEXT NOT NULL,
+    school_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    received INTEGER NOT NULL DEFAULT 0,
+    tmp_path TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+  );
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
 const SPEC: Record<string, { json?: string[]; bool?: string[] }> = {
   users: {},
-  schools: { json: ["socials", "languages", "colors", "fonts"] },
+  schools: { json: ["socials", "languages", "colors", "fonts", "hashtags"], bool: ["drive_folder_owned"] },
   assets: { json: ["meta"] },
   events: { json: ["locked"], bool: ["highlight", "archived", "suggest_highlight"] },
   media: { json: ["analysis_meta"], bool: ["removed"] },
@@ -322,6 +358,7 @@ const SPEC: Record<string, { json?: string[]; bool?: string[] }> = {
   jobs: { json: ["result"] },
   chat_threads: {},
   chat_messages: {},
+  uploads: {},
 };
 
 function migrate(d: DB) {

@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import useSWR from "swr";
 import { BrainChat } from "@/components/brain-chat";
+import { PostExamples } from "@/components/post-examples";
 import { SchoolTag } from "@/components/brand";
 import { useApp } from "@/components/providers";
 import { RuleEditor } from "@/components/rule-editor";
@@ -103,7 +104,7 @@ function Instructions() {
 function BrainPage() {
   const router = useRouter();
   const search = useSearchParams();
-  const tab = search.get("tab") === "ask" ? "ask" : "rules";
+  const tab = search.get("tab") === "ask" ? "ask" : search.get("tab") === "examples" ? "examples" : "rules";
   const thread = search.get("thread");
   const go = React.useCallback(
     (params: Record<string, string | null>) => {
@@ -120,13 +121,14 @@ function BrainPage() {
 
   return (
     <>
-      <PageHeader title="Brain" subtitle="The marketing team's own instructions, in plain language. Edit them any time: the next thing the brain produces follows the new rules.">
+      <PageHeader title="Brain" subtitle="What the brain is told and what it is shown: your instructions in plain language, and real posts it learns each school's style from.">
         <TabBar
           className="mt-5"
           value={tab}
           onChange={(value) => go({ tab: value === "rules" ? null : value, thread: null })}
           tabs={[
             { id: "rules", label: "Instructions" },
+            { id: "examples", label: "Post examples" },
             { id: "ask", label: "Ask the brain" },
           ]}
         />
@@ -134,6 +136,10 @@ function BrainPage() {
       {tab === "rules" ? (
         <PageBody>
           <Instructions />
+        </PageBody>
+      ) : tab === "examples" ? (
+        <PageBody>
+          <PostExamples />
         </PageBody>
       ) : (
         <div className="min-h-0 flex-1 px-8 pb-6 pt-6">

@@ -5,14 +5,24 @@ import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import type { EventItem, Idea, MediaType, Platform, Post } from "@/lib/types";
-import { MEDIA_TYPES, PHASE_LABEL, PLATFORMS } from "@/lib/constants";
+import type { EventItem, Idea, MediaType, Platform, Post, School } from "@/lib/types";
+import { LANGUAGE_CHOICES, MEDIA_TYPES, PHASE_LABEL, PLATFORMS } from "@/lib/constants";
 import { api, attempt } from "@/lib/client";
 import { cn } from "@/lib/cn";
 import { FormatIcon, FormatPill, PlatformIcon, SchoolTag, StatusPill } from "./brand";
 import { MediaPicker } from "./media";
 import { useApp } from "./providers";
-import { Button, Field, Input, Notice, Pill, Select, Sheet, Switch, Textarea, useFieldLabel } from "./ui";
+import { Button, Field, Input, Notice, Pill, Segmented, Select, Sheet, Switch, Textarea, useFieldLabel } from "./ui";
+
+/** The language a school writes in unless told otherwise. */
+export const defaultLanguage = (school?: Pick<School, "languages"> | null): string => (school?.languages?.[0] === "Georgian" ? "Georgian" : "English");
+
+/** English, Georgian, or both in one post. An empty value shows the school's default. */
+export function LanguageChoice({ value, onChange, school, both = true }: { value: string | null | undefined; onChange: (value: string) => void; school?: Pick<School, "languages"> | null; both?: boolean }) {
+  const options = LANGUAGE_CHOICES.filter((choice) => both || choice.value !== "Both");
+  const current = options.some((choice) => choice.value === value) ? (value as string) : defaultLanguage(school);
+  return <Segmented className="w-full" value={current} onChange={onChange} options={options} />;
+}
 
 export function PlatformToggles({ value, onChange }: { value: Platform[]; onChange: (value: Platform[]) => void }) {
   const labelledBy = useFieldLabel();
@@ -61,7 +71,7 @@ export function FormatChoice({ value, onChange }: { value: MediaType; onChange: 
   );
 }
 
-type Draft = Partial<Pick<Idea, "title" | "format" | "platforms" | "scheduled_on" | "scheduled_time" | "hook" | "concept" | "caption_angle" | "needs_production" | "event_id" | "media_ids">>;
+type Draft = Partial<Pick<Idea, "title" | "format" | "platforms" | "scheduled_on" | "scheduled_time" | "hook" | "concept" | "caption_angle" | "needs_production" | "event_id" | "media_ids" | "language">>;
 
 export function IdeaSheet({ idea, onClose, onChanged }: { idea: Idea | null; onClose: () => void; onChanged: () => void }) {
   const router = useRouter();
@@ -92,7 +102,7 @@ export function IdeaSheet({ idea, onClose, onChanged }: { idea: Idea | null; onC
   const generate = async (mode: "full" | "copy") => {
     if (dirty && !(await save())) return;
     setBusy(mode);
-    const post = await attempt(() => api<Post>(`ideas/${idea.id}/post`, { body: { mode } }));
+    const post = await attempt(() => api<Post>(`ideas/${idea.id}/post`, { body: { mode, language: merged.language || defaultLanguage(schoolById(idea.school_id)) } }));
     setBusy(null);
     if (post) {
       onChanged();
@@ -188,6 +198,9 @@ export function IdeaSheet({ idea, onClose, onChanged }: { idea: Idea | null; onC
         </Field>
         <Field label="Platforms">
           <PlatformToggles value={merged.platforms} onChange={(platforms) => patch({ platforms })} />
+        </Field>
+        <Field label="Language" hint="The post is written in this language">
+          <LanguageChoice value={merged.language} school={schoolById(idea.school_id)} onChange={(language) => patch({ language })} />
         </Field>
         <Field label="Event">
           <Select value={merged.event_id ?? ""} onChange={(event) => patch({ event_id: event.target.value || null, media_ids: [] })}>

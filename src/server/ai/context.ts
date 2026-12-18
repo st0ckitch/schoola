@@ -65,23 +65,27 @@ export function schoolKnowledge(schoolId: string): string {
 
   let text = `# KNOWLEDGE BASE: ${school.name} (${school.short_name})\n\n## School\n`;
   text += bullet("Name", `${school.name} (short name ${school.short_name})`);
+  text += bullet("Name in Georgian", school.name_local);
   text += bullet("Tagline", school.tagline);
   text += bullet("About", school.about);
   text += bullet("Audience", school.audience);
   text += bullet("Website", school.website);
   const socials = Object.entries(school.socials ?? {}).filter(([, value]) => value);
   if (socials.length) text += bullet("Social accounts", socials.map(([key, value]) => `${PLATFORM_LABEL[key as keyof typeof PLATFORM_LABEL] ?? key}: ${value}`).join("; "));
-  text += bullet("Languages we post in", (school.languages?.length ? school.languages : ["English"]).join(", "));
+  if (school.hashtags?.length) text += bullet("The school's own hashtags", school.hashtags.join(" "));
+  const languages = school.languages?.length ? school.languages : ["English"];
+  text += bullet("Languages", `${languages[0]} by default${languages.length > 1 ? `; also posts in ${languages.slice(1).join(", ")}` : ""}. Each request says which language to write in.`);
+  if (school.facts?.trim()) text += `\n### School facts (checked reference: use these, do not embellish them)\n${school.facts.trim()}\n`;
 
   text += `\n## Brand\n`;
   const colors = school.colors ?? {};
   text += bullet("Colours", Object.entries(colors).filter(([, v]) => v).map(([k, v]) => `${k} ${v}`).join(", "));
   text += bullet("Typefaces", `headings "${school.fonts?.heading ?? "Inter"}", body "${school.fonts?.body ?? "Inter"}"`);
-  const logos = list<Asset>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY created_at, id", schoolId);
+  const logos = list<Asset>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY sort, created_at, id", schoolId);
   if (logos.length) text += bullet("Logos on file", logos.map((logo) => logo.label || logo.name).join("; "));
   if (school.brand_summary) text += `\nBrand guidelines (from the brandbook):\n${school.brand_summary.trim()}\n`;
 
-  if (school.voice_profile) text += `\n## Voice profile (learned from the school's real posts)\n${school.voice_profile.trim()}\n`;
+  if (school.voice_profile) text += `\n## Style guide (learned from the school's own published posts: follow it closely)\n${school.voice_profile.trim()}\n`;
 
   const instructions = instructionsFor(schoolId);
   if (instructions.length) {
@@ -91,16 +95,17 @@ export function schoolKnowledge(schoolId: string): string {
 
   const posts = list<ReferencePost>(
     "reference_posts",
-    "SELECT * FROM reference_posts WHERE school_id = ? ORDER BY pinned DESC, COALESCE(posted_at, created_at) DESC, id LIMIT 14",
+    "SELECT * FROM reference_posts WHERE school_id = ? AND status = 'ready' AND (TRIM(caption) != '' OR notes IS NOT NULL) ORDER BY pinned DESC, created_at DESC, id LIMIT 20",
     schoolId,
   );
   if (posts.length) {
-    text += `\n## Real published posts (style reference only: match the voice, never reuse the wording)\n`;
+    text += `\n## Post examples: real posts this school published\nThese show how the school actually writes: its copywriting techniques, rhythm, emoji and hashtag habits. Match them in new posts. Never reuse their wording or their facts.\n`;
     for (const post of posts) {
-      const tag = [PLATFORM_LABEL[post.platform] ?? post.platform, post.media_type ? MEDIA_TYPE_LABEL[post.media_type] : null, post.posted_at?.slice(0, 10)]
+      const tag = [PLATFORM_LABEL[post.platform] ?? post.platform, post.media_type ? MEDIA_TYPE_LABEL[post.media_type] : null, post.posted_at?.slice(0, 10), post.pinned ? "model example" : null]
         .filter(Boolean)
         .join(" · ");
-      text += `\n[${tag}]\n${clip(post.caption, 1100)}\n`;
+      text += `\n[${tag}]\n${post.caption.trim() ? clip(post.caption, 1100) : "(caption not available)"}\n`;
+      if (post.notes) text += `(How it looked: ${clip(post.notes, 300)})\n`;
     }
   }
 

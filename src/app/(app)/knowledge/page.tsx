@@ -1,24 +1,25 @@
 "use client";
 
-import { ExternalLink, FolderSync, Images, Library, Pin, Plus, Search, Sparkles, Star, Trash2 } from "lucide-react";
+import { FolderSync, Images, Library, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import { FormatPill, PlatformIcon, SchoolTag } from "@/components/brand";
+import { SchoolTag } from "@/components/brand";
 import { EventSheet } from "@/components/event-sheet";
 import { MediaLightbox, MediaTile } from "@/components/media";
+import { UploadZone } from "@/components/upload";
+import { enqueueUploads } from "@/lib/uploads";
 import { useApp, useRefresh } from "@/components/providers";
 import { PageBody, PageHeader } from "@/components/shell";
-import { Button, Card, EmptyState, Field, Input, Markdown, Modal, Notice, Pill, Segmented, Select, Skeleton, TabBar, Textarea, Tooltip } from "@/components/ui";
-import type { Asset, EventItem, Job, MediaItem, MediaType, Platform, ReferencePost, School } from "@/lib/types";
-import { MEDIA_TYPES, PLATFORMS, PLATFORM_LABEL } from "@/lib/constants";
+import { Button, Card, EmptyState, Field, Input, Markdown, Modal, Notice, Pill, Segmented, Skeleton, TabBar, Textarea, Tooltip } from "@/components/ui";
+import type { Asset, EventItem, Job, MediaItem, School } from "@/lib/types";
 import { api, attempt, followJob } from "@/lib/client";
 import { cn } from "@/lib/cn";
 import { dateRange, plural, relativeDay, timeAgo } from "@/lib/format";
 
-type Tab = "events" | "media" | "posts" | "brand";
+type Tab = "events" | "media" | "brand";
 
 interface Summary {
   events: number;
@@ -35,49 +36,104 @@ interface Summary {
 
 function AddEventModal({ open, onClose, onCreated }: { open: boolean; onClose: () => void; onCreated: (event: EventItem) => void }) {
   const { boot, current } = useApp();
-  const [form, setForm] = React.useState({ school_id: "", title: "", starts_on: "", purpose: "", highlight: false });
+  const empty = { school_id: "", title: "", starts_on: "", ends_on: "", time_text: "", location: "", category: "", purpose: "", description: "", highlight: false };
+  const [form, setForm] = React.useState(empty);
+  const [files, setFiles] = React.useState<File[]>([]);
   const [busy, setBusy] = React.useState(false);
   React.useEffect(() => {
-    if (open) setForm({ school_id: current?.id ?? boot.schools[0]?.id ?? "", title: "", starts_on: "", purpose: "", highlight: false });
+    if (!open) return;
+    setForm({ ...empty, school_id: current?.id ?? boot.schools[0]?.id ?? "" });
+    setFiles([]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, current, boot.schools]);
+  const drive = boot.providers.drive.set && boot.settings.drive.mirror;
+  const add = (picked: File[]) => setFiles((existing) => [...existing, ...picked.filter((file) => !existing.some((item) => item.name === file.name && item.size === file.size))]);
   const submit = async () => {
     setBusy(true);
-    const created = await attempt(() => api<EventItem>("events", { body: { ...form, starts_on: form.starts_on || null } }));
+    const body = Object.fromEntries(Object.entries(form).map(([key, value]) => [key, value === "" ? null : value]));
+    const created = await attempt(() => api<EventItem>("events", { body }));
     setBusy(false);
-    if (created) {
-      toast.success("Event added");
-      onCreated(created);
-    }
+    if (!created) return;
+    // The files carry on uploading in the background; the event opens straight away.
+    if (files.length) enqueueUploads(created.id, created.title, files);
+    else toast.success("Event added");
+    onCreated(created);
   };
+  const photos = files.filter((file) => !file.type.startsWith("video/")).length;
   return (
     <Modal
       open={open}
       onOpenChange={(value) => !value && onClose()}
       title="Add an event"
-      description="For events that do not have a Drive folder yet. You can add media and details afterwards."
+      description={drive ? "Describe the event and add its photos and videos. A folder for it is made in Google Drive and everything is copied there for you." : "Describe the event and add its photos and videos. You can add more, and fill in details, afterwards."}
+      size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
           <Button variant="primary" loading={busy} disabled={!form.title.trim()} onClick={submit}>
-            Add event
+            {files.length ? `Add event and upload ${plural(files.length, "file")}` : "Add event"}
           </Button>
         </>
       }
     >
       <div className="space-y-4">
-        <Field label="School">
-          <Segmented value={form.school_id} onChange={(school_id) => setForm({ ...form, school_id })} options={boot.schools.map((school) => ({ value: school.id, label: school.short_name }))} />
+        <div className="grid gap-4 sm:grid-cols-[170px_minmax(0,1fr)]">
+          <Field label="School">
+            <Segmented className="w-full" value={form.school_id} onChange={(school_id) => setForm({ ...form, school_id })} options={boot.schools.map((school) => ({ value: school.id, label: school.short_name }))} />
+          </Field>
+          <Field label="Event name">
+            <Input autoFocus value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="Spring Arts Festival" />
+          </Field>
+        </div>
+        <div className="grid grid-cols-2 gap-4 sm:grid-cols-4">
+          <Field label="Date">
+            <Input type="date" value={form.starts_on} onChange={(event) => setForm({ ...form, starts_on: event.target.value })} />
+          </Field>
+          <Field label="Until" hint="optional">
+            <Input type="date" value={form.ends_on} min={form.starts_on || undefined} onChange={(event) => setForm({ ...form, ends_on: event.target.value })} />
+          </Field>
+          <Field label="Time" hint="optional">
+            <Input value={form.time_text} onChange={(event) => setForm({ ...form, time_text: event.target.value })} placeholder="18:30–20:00" />
+          </Field>
+          <Field label="Type" hint="optional">
+            <Input value={form.category} onChange={(event) => setForm({ ...form, category: event.target.value })} placeholder="Concert" />
+          </Field>
+        </div>
+        <Field label="Purpose" hint="Why the school holds it">
+          <Textarea autoGrow rows={2} value={form.purpose} onChange={(event) => setForm({ ...form, purpose: event.target.value })} placeholder="The brain uses this to decide the angle of every post." />
         </Field>
-        <Field label="Event name">
-          <Input autoFocus value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="Spring Arts Festival" />
+        <Field label="What happens" hint="optional">
+          <Textarea autoGrow rows={2} value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} placeholder="Who takes part, what the audience will see, anything worth showing." />
         </Field>
-        <Field label="Date">
-          <Input type="date" value={form.starts_on} onChange={(event) => setForm({ ...form, starts_on: event.target.value })} />
+        <Field label="Location" hint="optional">
+          <Input value={form.location} onChange={(event) => setForm({ ...form, location: event.target.value })} />
         </Field>
-        <Field label="Purpose" hint="optional">
-          <Textarea rows={3} value={form.purpose} onChange={(event) => setForm({ ...form, purpose: event.target.value })} placeholder="Why does the school hold this event?" />
+        <Field label="Photos and videos" hint="Posts about this event are built on these">
+          <UploadZone compact onFiles={add}>
+            {files.length ? (
+              <>
+                <p className="text-[13.5px] font-medium text-ink-soft">
+                  {plural(photos, "photo")}, {plural(files.length - photos, "video")} ready to upload
+                </p>
+                <p className="text-[12.5px] text-muted">Drop more, or click to add. They upload once the event is added.</p>
+              </>
+            ) : undefined}
+          </UploadZone>
+          {files.length ? (
+            <div className="mt-2 flex flex-wrap gap-1.5">
+              {files.slice(0, 12).map((file) => (
+                <span key={`${file.name}-${file.size}`} className="inline-flex h-7 max-w-[220px] items-center gap-1.5 rounded-full bg-ink/[0.05] pl-3 pr-1.5 text-[12.5px] text-ink-soft">
+                  <span className="truncate">{file.name}</span>
+                  <button type="button" aria-label={`Remove ${file.name}`} onClick={() => setFiles(files.filter((item) => item !== file))} className="flex size-5 shrink-0 items-center justify-center rounded-full text-muted hover:bg-ink/[0.08] hover:text-ink">
+                    <X className="size-3" />
+                  </button>
+                </span>
+              ))}
+              {files.length > 12 ? <span className="inline-flex h-7 items-center px-2 text-[12.5px] text-muted">and {files.length - 12} more</span> : null}
+            </div>
+          ) : null}
         </Field>
         <label className="flex cursor-pointer items-center gap-3 rounded-2xl border border-line p-3.5">
           <input type="checkbox" className="size-4 accent-[#0d0d0f]" checked={form.highlight} onChange={(event) => setForm({ ...form, highlight: event.target.checked })} />
@@ -264,264 +320,11 @@ function MediaTab() {
       ) : (
         <Card>
           <EmptyState icon={<Images />} title="No media found">
-            Photos and videos come in with each event, from its Drive folder or uploaded by hand.
+            Photos and videos come in with each event: add them when you add the event, or open an event and drop them in.
           </EmptyState>
         </Card>
       )}
       <MediaLightbox item={preview} onClose={() => setPreview(null)} />
-    </div>
-  );
-}
-
-// ---- Real posts ---------------------------------------------------------------------------
-
-function VoiceCard({ school, postCount }: { school: School; postCount: number }) {
-  const { refresh } = useApp();
-  const [busy, setBusy] = React.useState(false);
-  const [editing, setEditing] = React.useState<string | null>(null);
-  const learn = async () => {
-    setBusy(true);
-    const job = await attempt(() => api<Job>(`schools/${school.id}/learn-voice`, { method: "POST" }));
-    if (job) await followJob(job, { title: `Studying ${school.short_name}'s real posts`, done: () => "Voice profile updated" });
-    setBusy(false);
-    refresh();
-  };
-  const save = async () => {
-    const saved = await attempt(() => api(`schools/${school.id}`, { method: "PATCH", body: { voice_profile: editing?.trim() || null } }));
-    if (saved) {
-      toast.success("Voice profile saved");
-      setEditing(null);
-      refresh();
-    }
-  };
-  return (
-    <Card className="p-5">
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <div className="flex items-center gap-2">
-            <SchoolTag school={school} />
-            <h3 className="text-[15px] font-medium">Voice profile</h3>
-          </div>
-          <p className="mt-1 text-[12.5px] text-muted">How {school.short_name} actually writes, learned from its real posts. Used in every caption.</p>
-        </div>
-        <div className="flex shrink-0 gap-2">
-          {editing === null ? (
-            <>
-              {school.voice_profile ? (
-                <Button size="sm" variant="ghost" onClick={() => setEditing(school.voice_profile ?? "")}>
-                  Edit
-                </Button>
-              ) : null}
-              <Tooltip label={postCount < 3 ? "Add at least three real posts first" : null}>
-                <span>
-                  <Button size="sm" icon={<Sparkles />} loading={busy} disabled={postCount < 3} onClick={learn}>
-                    {school.voice_profile ? "Relearn" : "Learn from posts"}
-                  </Button>
-                </span>
-              </Tooltip>
-            </>
-          ) : (
-            <>
-              <Button size="sm" variant="ghost" onClick={() => setEditing(null)}>
-                Cancel
-              </Button>
-              <Button size="sm" variant="primary" onClick={save}>
-                Save
-              </Button>
-            </>
-          )}
-        </div>
-      </div>
-      <div className="mt-4">
-        {editing !== null ? (
-          <Textarea autoGrow rows={8} value={editing} onChange={(event) => setEditing(event.target.value)} />
-        ) : school.voice_profile ? (
-          <Markdown compact>{school.voice_profile}</Markdown>
-        ) : (
-          <p className="rounded-2xl bg-wash px-4 py-3.5 text-[13px] leading-relaxed text-muted">Nothing learned yet. Add a handful of the school&apos;s best real posts below, then let the brain study them.</p>
-        )}
-      </div>
-    </Card>
-  );
-}
-
-function AddPostsModal({ open, onClose, onDone }: { open: boolean; onClose: () => void; onDone: () => void }) {
-  const { boot, current } = useApp();
-  const [mode, setMode] = React.useState<"one" | "many">("one");
-  const [form, setForm] = React.useState({ school_id: "", platform: "instagram" as Platform, media_type: "" as MediaType | "", caption: "", url: "", posted_at: "" });
-  const [busy, setBusy] = React.useState(false);
-  React.useEffect(() => {
-    if (open) setForm((value) => ({ ...value, school_id: current?.id ?? boot.schools[0]?.id ?? "", caption: "", url: "", posted_at: "" }));
-  }, [open, current, boot.schools]);
-  const submit = async () => {
-    setBusy(true);
-    const result =
-      mode === "one"
-        ? await attempt(() => api("reference-posts", { body: { ...form, media_type: form.media_type || null } }))
-        : await attempt(() => api<{ imported: number }>("reference-posts/import", { body: { school_id: form.school_id, platform: form.platform, text: form.caption } }));
-    setBusy(false);
-    if (result) {
-      toast.success(mode === "one" ? "Post added" : `Imported ${(result as { imported: number }).imported} posts`);
-      onDone();
-    }
-  };
-  return (
-    <Modal
-      open={open}
-      onOpenChange={(value) => !value && onClose()}
-      title="Add real posts"
-      description="Paste captions the school has actually published. The brain studies them for style and never copies them."
-      size="lg"
-      footer={
-        <>
-          <Button variant="ghost" onClick={onClose}>
-            Cancel
-          </Button>
-          <Button variant="primary" loading={busy} disabled={form.caption.trim().length < 15} onClick={submit}>
-            {mode === "one" ? "Add post" : "Import posts"}
-          </Button>
-        </>
-      }
-    >
-      <div className="space-y-4">
-        <Segmented
-          value={mode}
-          onChange={setMode}
-          options={[
-            { value: "one", label: "One post" },
-            { value: "many", label: "Paste several" },
-          ]}
-        />
-        <div className="grid gap-4 sm:grid-cols-2">
-          <Field label="School">
-            <Select value={form.school_id} onChange={(event) => setForm({ ...form, school_id: event.target.value })}>
-              {boot.schools.map((school) => (
-                <option key={school.id} value={school.id}>
-                  {school.name}
-                </option>
-              ))}
-            </Select>
-          </Field>
-          <Field label="Platform">
-            <Select value={form.platform} onChange={(event) => setForm({ ...form, platform: event.target.value as Platform })}>
-              {PLATFORMS.map((platform) => (
-                <option key={platform.id} value={platform.id}>
-                  {platform.label}
-                </option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-        <Field label={mode === "one" ? "Caption" : "Captions"} hint={mode === "many" ? "Separate posts with a line containing only ---" : undefined}>
-          <Textarea rows={mode === "one" ? 7 : 12} value={form.caption} onChange={(event) => setForm({ ...form, caption: event.target.value })} placeholder={mode === "one" ? "Paste the caption exactly as it was published, hashtags included." : "First caption…\n---\nSecond caption…\n---\nThird caption…"} />
-        </Field>
-        {mode === "one" ? (
-          <div className="grid gap-4 sm:grid-cols-3">
-            <Field label="Format" hint="optional">
-              <Select value={form.media_type} onChange={(event) => setForm({ ...form, media_type: event.target.value as MediaType | "" })}>
-                <option value="">Not set</option>
-                {MEDIA_TYPES.map((type) => (
-                  <option key={type.id} value={type.id}>
-                    {type.short}
-                  </option>
-                ))}
-              </Select>
-            </Field>
-            <Field label="Published" hint="optional">
-              <Input type="date" value={form.posted_at} onChange={(event) => setForm({ ...form, posted_at: event.target.value })} />
-            </Field>
-            <Field label="Link" hint="optional">
-              <Input value={form.url} onChange={(event) => setForm({ ...form, url: event.target.value })} placeholder="https://" />
-            </Field>
-          </div>
-        ) : null}
-      </div>
-    </Modal>
-  );
-}
-
-function PostsTab() {
-  const { boot, current, schoolQuery, schoolById, school } = useApp();
-  const refresh = useRefresh();
-  const { data: posts, mutate } = useSWR<ReferencePost[]>(`reference-posts${schoolQuery ? `?${schoolQuery}` : ""}`);
-  const [adding, setAdding] = React.useState(false);
-  const schools = current ? [current] : boot.schools;
-  const update = async (post: ReferencePost, patch: Partial<ReferencePost>) => {
-    void mutate(posts?.map((item) => (item.id === post.id ? { ...item, ...patch } : item)), { revalidate: false });
-    await attempt(() => api(`reference-posts/${post.id}`, { method: "PATCH", body: patch }));
-    void mutate();
-  };
-  const remove = async (post: ReferencePost) => {
-    void mutate(posts?.filter((item) => item.id !== post.id), { revalidate: false });
-    await attempt(() => api(`reference-posts/${post.id}`, { method: "DELETE" }));
-    void refresh("knowledge/summary");
-  };
-  return (
-    <div className="space-y-5">
-      <div className={cn("grid gap-4", schools.length > 1 && "xl:grid-cols-2")}>
-        {schools.map((item) => (
-          <VoiceCard key={item.id} school={item} postCount={posts?.filter((post) => post.school_id === item.id).length ?? 0} />
-        ))}
-      </div>
-      <div className="flex items-end justify-between gap-4">
-        <div>
-          <h3 className="text-[17px] font-[450] tracking-[-0.01em]">Real posts</h3>
-          <p className="mt-0.5 text-[13px] text-muted">Published captions the brain uses as its style reference. Pin the ones that sound most like the school.</p>
-        </div>
-        <Button variant="primary" icon={<Plus />} onClick={() => setAdding(true)}>
-          Add posts
-        </Button>
-      </div>
-      {!posts ? (
-        <Skeleton className="h-40 rounded-[24px]" />
-      ) : posts.length ? (
-        <div className="grid gap-3 lg:grid-cols-2 2xl:grid-cols-3">
-          {posts.map((post) => (
-            <Card key={post.id} className="flex flex-col p-5">
-              <div className="mb-3 flex items-center gap-2 text-[12.5px] text-muted">
-                <span className="flex size-7 items-center justify-center rounded-full bg-ink/[0.05] text-ink-soft">
-                  <PlatformIcon platform={post.platform} className="size-3.5" />
-                </span>
-                <span className="font-medium text-ink-soft">{PLATFORM_LABEL[post.platform]}</span>
-                {school === "all" ? <SchoolTag school={schoolById(post.school_id)} /> : null}
-                {post.media_type ? <FormatPill format={post.media_type} /> : null}
-                <span className="ml-auto flex items-center gap-0.5">
-                  <Tooltip label={post.pinned ? "Unpin" : "Pin as a model example"}>
-                    <button onClick={() => update(post, { pinned: !post.pinned })} className={cn("flex size-7 items-center justify-center rounded-full transition-colors hover:bg-ink/[0.05]", post.pinned ? "text-ink" : "text-faint")}>
-                      <Pin className={cn("size-3.5", post.pinned && "fill-current")} />
-                    </button>
-                  </Tooltip>
-                  {post.url ? (
-                    <a href={post.url} target="_blank" rel="noreferrer" className="flex size-7 items-center justify-center rounded-full text-faint transition-colors hover:bg-ink/[0.05] hover:text-ink">
-                      <ExternalLink className="size-3.5" />
-                    </a>
-                  ) : null}
-                  <button onClick={() => remove(post)} aria-label="Remove post" className="flex size-7 items-center justify-center rounded-full text-faint transition-colors hover:bg-rose-wash hover:text-rose-ink">
-                    <Trash2 className="size-3.5" />
-                  </button>
-                </span>
-              </div>
-              <p className="line-clamp-[9] flex-1 whitespace-pre-wrap text-[13.5px] leading-relaxed text-ink-soft">{post.caption}</p>
-              <div className="mt-3 text-[12px] text-faint">{post.posted_at ? `Published ${post.posted_at}` : `Added ${timeAgo(post.created_at)}`}</div>
-            </Card>
-          ))}
-        </div>
-      ) : (
-        <Card>
-          <EmptyState icon={<Library />} title="No real posts yet" action={<Button variant="primary" icon={<Plus />} onClick={() => setAdding(true)}>Add posts</Button>}>
-            Paste ten or so of each school&apos;s best captions. With them the copy sounds like the school; without them it sounds like any school.
-          </EmptyState>
-        </Card>
-      )}
-      <AddPostsModal
-        open={adding}
-        onClose={() => setAdding(false)}
-        onDone={() => {
-          setAdding(false);
-          void mutate();
-          void refresh("knowledge/summary");
-        }}
-      />
     </div>
   );
 }
@@ -672,7 +475,7 @@ function KnowledgePage() {
               [summary.photos, "photos"],
               [summary.videos, "videos"],
               [summary.analysed, "analysed"],
-              [summary.posts, "real posts"],
+              [summary.posts, "post examples"],
               [summary.instructions, "house rules"],
             ].map(([count, label]) => (
               <span key={label as string} className="inline-flex h-8 items-center gap-1.5 rounded-full bg-ink/[0.04] px-3 text-[12.5px] text-muted">
@@ -691,7 +494,6 @@ function KnowledgePage() {
           tabs={[
             { id: "events", label: "Events" },
             { id: "media", label: "Media" },
-            { id: "posts", label: "Real posts" },
             { id: "brand", label: "Brand kit" },
           ]}
         />
@@ -704,7 +506,6 @@ function KnowledgePage() {
         ) : null}
         {tab === "events" ? <EventsTab onOpen={(id) => go({ event: id })} /> : null}
         {tab === "media" ? <MediaTab /> : null}
-        {tab === "posts" ? <PostsTab /> : null}
         {tab === "brand" ? <div className="space-y-4">{(current ? [current] : boot.schools).map((school) => <BrandCard key={school.id} school={school} />)}</div> : null}
       </PageBody>
       <EventSheet eventId={openEvent} onClose={() => go({ event: null })} />

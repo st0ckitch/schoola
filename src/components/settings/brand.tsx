@@ -8,6 +8,7 @@ import type { Asset, AssetKind, BrandColors, Job, School } from "@/lib/types";
 import { FONT_CATALOG } from "@/lib/fonts.generated";
 import { api, attempt, followJob } from "@/lib/client";
 import { fileSize } from "@/lib/format";
+import { LanguageChoice, defaultLanguage } from "../idea-sheet";
 import { useApp, useRefresh } from "../providers";
 import { Button, Card, Field, Input, Notice, SectionTitle, Segmented, Select, Textarea, Tooltip } from "../ui";
 
@@ -54,16 +55,17 @@ function AssetLabel({ asset, onChanged }: { asset: Asset; onChanged: () => void 
   const [value, setValue] = React.useState(asset.label ?? "");
   React.useEffect(() => setValue(asset.label ?? ""), [asset.label]);
   return (
-    <input
+    <textarea
+      rows={2}
       value={value}
-      onChange={(event) => setValue(event.target.value)}
+      onChange={(event) => setValue(event.target.value.replace(/\n/g, " "))}
       onBlur={async () => {
         if (value.trim() === (asset.label ?? "")) return;
         await attempt(() => api(`assets/${asset.id}`, { method: "PATCH", body: { label: value } }));
         onChanged();
       }}
       aria-label="Label"
-      className="w-full truncate rounded-md bg-transparent px-1 text-center text-[12px] text-ink-soft outline-none hover:bg-ink/[0.04] focus:bg-ink/[0.05]"
+      className="block w-full resize-none rounded-md bg-transparent px-1 text-center text-[12px] leading-snug text-ink-soft outline-none hover:bg-ink/[0.04] focus:bg-ink/[0.05]"
     />
   );
 }
@@ -85,6 +87,7 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
   const logos = assets?.filter((asset) => asset.kind === "logo") ?? [];
   const books = assets?.filter((asset) => asset.kind === "brandbook") ?? [];
   const fonts = assets?.filter((asset) => asset.kind === "font") ?? [];
+  const patterns = assets?.filter((asset) => asset.kind === "pattern") ?? [];
   const fontChoices = [...new Set([...FONT_CATALOG.map((font) => font.family), ...fonts.map((font) => font.label || font.name), merged.fonts.heading, merged.fonts.body])];
 
   const save = async () => {
@@ -144,10 +147,13 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
       </div>
 
       <Card className="p-6">
-        <SectionTitle title="School profile" hint="The basics the brain states about the school. Keep it factual: it never invents what is not written here." />
+        <SectionTitle title="School profile" hint="What the brain may state about the school. Keep it factual: it never invents what is not written here." />
         <div className="mt-5 grid gap-4 md:grid-cols-2">
           <Field label="Full name">
             <Input value={merged.name} onChange={(event) => set("name", event.target.value)} />
+          </Field>
+          <Field label="Name in Georgian" hint="Used in Georgian posts">
+            <Input value={merged.name_local ?? ""} onChange={(event) => set("name_local", event.target.value)} placeholder="სკოლის სახელი ქართულად" />
           </Field>
           <div className="grid grid-cols-[110px_minmax(0,1fr)] gap-4">
             <Field label="Short name">
@@ -157,27 +163,32 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
               <Input value={merged.website ?? ""} onChange={(event) => set("website", event.target.value)} placeholder="https://" />
             </Field>
           </div>
-          <Field label="Tagline" className="md:col-span-2">
+          <Field label="Tagline">
             <Input value={merged.tagline ?? ""} onChange={(event) => set("tagline", event.target.value)} placeholder="The line that goes under the logo" />
           </Field>
-          <Field label="About the school" hint="Curriculum, ages, what sets it apart">
-            <Textarea rows={5} value={merged.about ?? ""} onChange={(event) => set("about", event.target.value)} />
+          <Field label="About the school" hint="In a few sentences">
+            <Textarea rows={5} value={merged.about ?? ""} onChange={(event) => set("about", event.target.value)} placeholder="Curriculum, ages, what sets it apart" />
           </Field>
           <Field label="Audience" hint="Who the posts speak to">
             <Textarea rows={5} value={merged.audience ?? ""} onChange={(event) => set("audience", event.target.value)} placeholder="Current parents, prospective families, alumni…" />
           </Field>
-          <Field label="Languages we post in" hint="Comma separated, main language first">
-            <Input
-              value={(merged.languages ?? []).join(", ")}
-              onChange={(event) => set("languages", event.target.value.split(",").map((item) => item.trimStart()))}
-              onBlur={() => set("languages", (merged.languages ?? []).map((item) => item.trim()).filter(Boolean))}
-              placeholder="English, Georgian"
+          <Field label="School facts" hint="The brain's reference sheet: programmes, year groups, campus, accreditations, contacts. One fact per line." className="md:col-span-2">
+            <Textarea autoGrow rows={8} value={merged.facts ?? ""} onChange={(event) => set("facts", event.target.value)} className="min-h-[190px]" placeholder={"**Programmes**\n- …\n\n**Campus**\n- …"} />
+          </Field>
+          <Field label="Default language" hint="New posts start in this language; you can switch for any post">
+            <LanguageChoice
+              both={false}
+              value={defaultLanguage(merged)}
+              onChange={(language) => set("languages", [language, language === "Georgian" ? "English" : "Georgian"])}
             />
           </Field>
-          <div className="grid grid-cols-3 gap-3">
+          <Field label="The school's own hashtags" hint="Separated by spaces">
+            <Input value={(merged.hashtags ?? []).join(" ")} onChange={(event) => set("hashtags", event.target.value.split(/\s+/))} onBlur={() => set("hashtags", (merged.hashtags ?? []).filter(Boolean))} placeholder="#BGA #BritishGeorgianAcademy" />
+          </Field>
+          <div className="grid grid-cols-3 gap-3 md:col-span-2">
             {(["instagram", "facebook", "linkedin"] as const).map((platform) => (
               <Field key={platform} label={platform[0].toUpperCase() + platform.slice(1)}>
-                <Input value={merged.socials?.[platform] ?? ""} onChange={(event) => set("socials", { ...merged.socials, [platform]: event.target.value })} placeholder="@handle" />
+                <Input value={merged.socials?.[platform] ?? ""} onChange={(event) => set("socials", { ...merged.socials, [platform]: event.target.value })} placeholder="@handle or link" />
               </Field>
             ))}
           </div>
@@ -185,7 +196,7 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
       </Card>
 
       <Card className="p-6">
-        <SectionTitle title="Brandbook" hint="Upload the brand guidelines as a PDF and let Claude read them. It fills in the summary, colours and typefaces below." action={<UploadButton schoolId={school.id} kind="brandbook" accept="application/pdf,.pdf" label="Upload PDF" onDone={changedAssets} />} />
+        <SectionTitle title="Brandbook" hint="The brand guidelines as a PDF. Claude can read a new one and rewrite the summary, colours and typefaces below." action={<UploadButton schoolId={school.id} kind="brandbook" accept="application/pdf,.pdf" label="Upload PDF" onDone={changedAssets} />} />
         <div className="mt-4 space-y-2">
           {books.length ? (
             books.map((book) => (
@@ -221,7 +232,7 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
             </p>
           )}
         </div>
-        <Field label="Brand guidelines the brain follows" hint="Written by Claude from the brandbook. Edit freely." className="mt-5">
+        <Field label="Brand guidelines the brain follows" hint="Taken from the brandbook. Edit freely." className="mt-5">
           <Textarea autoGrow rows={6} value={merged.brand_summary ?? ""} onChange={(event) => set("brand_summary", event.target.value)} placeholder="Logo usage, colour roles, typography, photography style, do's and don'ts." className="min-h-[150px]" />
         </Field>
       </Card>
@@ -284,12 +295,12 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
       </Card>
 
       <Card className="p-6">
-        <SectionTitle title="Logos" hint="Upload each version you use: full colour for light backgrounds, a white version for photos and dark panels. PNG or SVG with a transparent background." action={<UploadButton schoolId={school.id} kind="logo" accept=".png,.svg,.jpg,.jpeg,.webp" label="Upload logos" onDone={changedAssets} multiple />} />
+        <SectionTitle title="Logos" hint="Each version you use, named for the background it belongs on: the brain reads the name to pick the right one. PNG or SVG with a transparent background." action={<UploadButton schoolId={school.id} kind="logo" accept=".png,.svg,.jpg,.jpeg,.webp" label="Upload logos" onDone={changedAssets} multiple />} />
         {logos.length ? (
-          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-4 lg:grid-cols-6">
+          <div className="mt-4 grid grid-cols-2 gap-3 lg:grid-cols-3">
             {logos.map((logo) => (
               <div key={logo.id} className="group relative rounded-[18px] border border-line p-2">
-                <div className="flex h-24 items-center justify-center rounded-[12px] bg-[repeating-conic-gradient(#f1f1ee_0_25%,#ffffff_0_50%)] bg-[length:14px_14px] p-3">
+                <div className="flex h-28 items-center justify-center rounded-[12px] bg-[repeating-conic-gradient(#b9b9b6_0_25%,#c9c9c6_0_50%)] bg-[length:14px_14px] px-6 py-4" title={logo.label ?? logo.name}>
                   {/* eslint-disable-next-line @next/next/no-img-element */}
                   <img src={logo.url} alt={logo.label ?? logo.name} className="max-h-full max-w-full object-contain" />
                 </div>
@@ -304,6 +315,30 @@ export function BrandSettings({ schoolId, onSchool }: { schoolId: string; onScho
           </div>
         ) : (
           <Notice className="mt-4">No logo uploaded. Until there is one, generated visuals carry the school&apos;s short name in type instead.</Notice>
+        )}
+      </Card>
+
+      <Card className="p-6">
+        <SectionTitle title="Brand graphics" hint="Patterns and other decorative artwork from the brandbook. The brain may use them as bands, corners or panel backgrounds in a design." action={<UploadButton schoolId={school.id} kind="pattern" accept=".png,.svg,.jpg,.jpeg,.webp" label="Upload graphics" onDone={changedAssets} multiple />} />
+        {patterns.length ? (
+          <div className="mt-4 grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
+            {patterns.map((pattern) => (
+              <div key={pattern.id} className="group relative rounded-[18px] border border-line p-2">
+                <div className="flex h-28 items-center justify-center overflow-hidden rounded-[12px] bg-wash" title={pattern.label ?? pattern.name}>
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={pattern.url} alt={pattern.label ?? pattern.name} className="h-full w-full object-cover" />
+                </div>
+                <div className="mt-1.5">
+                  <AssetLabel asset={pattern} onChanged={changedAssets} />
+                </div>
+                <button onClick={() => removeAsset(pattern)} aria-label="Remove graphic" className="absolute right-3 top-3 flex size-7 items-center justify-center rounded-full bg-surface text-faint opacity-0 shadow-sm transition-opacity hover:text-rose-ink focus:opacity-100 group-hover:opacity-100">
+                  <Trash2 className="size-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        ) : (
+          <p className="mt-4 text-[13px] text-muted">None yet.</p>
         )}
       </Card>
     </div>

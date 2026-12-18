@@ -1,3 +1,4 @@
+import crypto from "node:crypto";
 import type { User } from "@/lib/types";
 import { currentUser } from "./auth";
 import { describeError } from "./jobs";
@@ -39,6 +40,28 @@ interface Route {
   keys: string[];
   handler: Handler;
   options: RouteOptions;
+}
+
+/**
+ * Lets a script act as an admin: `Authorization: Bearer <ADMIN_API_TOKEN>`. Off unless the
+ * variable is set to at least 32 characters. Meant for one-off maintenance; unset it afterwards.
+ */
+function automationUser(req: Request): User | null {
+  const expected = process.env.ADMIN_API_TOKEN?.trim();
+  if (!expected || expected.length < 32) return null;
+  const header = req.headers.get("authorization");
+  if (!header?.startsWith("Bearer ")) return null;
+  const given = Buffer.from(header.slice(7).trim());
+  const wanted = Buffer.from(expected);
+  if (given.length !== wanted.length || !crypto.timingSafeEqual(given, wanted)) return null;
+  return { id: "automation", email: "automation@workspace", name: "Automation", role: "admin", created_at: "", last_login_at: null };
+}
+
+/** The address people reach this server at, as seen through any proxy in front of it. */
+export function publicOrigin(req: Request): string {
+  const proto = req.headers.get("x-forwarded-proto")?.split(",")[0].trim() || new URL(req.url).protocol.replace(":", "");
+  const host = req.headers.get("x-forwarded-host") ?? req.headers.get("host") ?? new URL(req.url).host;
+  return `${proto}://${host}`;
 }
 
 const g = globalThis as unknown as { __scholaRoutes?: Route[] };
@@ -89,7 +112,7 @@ export async function dispatch(req: Request, segments: string[]): Promise<Respon
         methodMismatch = true;
         continue;
       }
-      const user = currentUser(req);
+      const user = currentUser(req) ?? automationUser(req);
       if (!candidate.options.public && !user) throw new HttpError(401, "Please sign in", "unauthenticated");
       if (candidate.options.admin && user?.role !== "admin") throw new HttpError(403, "Only workspace admins can do this");
       // State-changing requests must come from our own pages.

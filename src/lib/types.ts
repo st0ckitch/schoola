@@ -21,28 +21,41 @@ export interface BrandColors {
   text: string;
 }
 
+/** The two languages the schools publish in. */
+export type Language = "English" | "Georgian";
+
 export interface School {
   id: string;
   short_name: string;
   name: string;
+  /** The school's name in Georgian script. */
+  name_local: string | null;
   tagline: string | null;
   about: string | null;
+  /** Long-form reference: programmes, campus, accreditations, contacts. Markdown. */
+  facts: string | null;
   audience: string | null;
   website: string | null;
   socials: Partial<Record<Platform, string>>;
+  hashtags: string[];
+  /** Languages the school posts in; the first one is the default for new content. */
   languages: string[];
   colors: BrandColors;
   fonts: { heading: string; body: string };
   brand_summary: string | null;
+  /** The style guide learned from the school's post examples. */
   voice_profile: string | null;
+  voice_updated_at: string | null;
   drive_folder_id: string | null;
   drive_folder_url: string | null;
+  /** True when the platform created the Drive folder itself (connected Google account). */
+  drive_folder_owned: boolean;
   last_sync_at: string | null;
   last_sync_status: string | null;
   sort: number;
 }
 
-export type AssetKind = "logo" | "brandbook" | "font" | "reference" | "other";
+export type AssetKind = "logo" | "brandbook" | "font" | "pattern" | "reference" | "other";
 
 export interface Asset {
   id: string;
@@ -87,6 +100,9 @@ export interface EventItem {
   created_at: string;
   updated_at: string;
   synced_at: string | null;
+  /** The copy of this event in Google Drive: null when there is none. */
+  drive_state: DriveState | null;
+  drive_error: string | null;
   // computed
   images?: number;
   videos?: number;
@@ -94,6 +110,8 @@ export interface EventItem {
   posts?: number;
   cover_id?: string | null;
 }
+
+export type DriveState = "pending" | "synced" | "error";
 
 export interface ImageAnalysis {
   description: string;
@@ -132,6 +150,8 @@ export interface MediaItem {
   height: number | null;
   duration_ms: number | null;
   drive_url: string | null;
+  drive_state: DriveState | null;
+  drive_error: string | null;
   analysis: string | null;
   analysis_meta: Partial<ImageAnalysis & VideoAnalysis> | null;
   analyzed_at: string | null;
@@ -166,6 +186,7 @@ export interface Playbook {
   updated_at: string;
 }
 
+/** A real published post the brain studies: pasted text, a screenshot, or both. */
 export interface ReferencePost {
   id: string;
   school_id: string;
@@ -175,8 +196,15 @@ export interface ReferencePost {
   url: string | null;
   posted_at: string | null;
   metrics: { likes?: number; comments?: number; shares?: number; views?: number };
-  source: "manual" | "meta";
+  source: "manual" | "screenshot" | "meta";
   pinned: boolean;
+  /** What the brain noticed in the screenshot: layout, text on the image, visual style. */
+  notes: string | null;
+  language: string | null;
+  /** "reading" while the screenshot is being read, "unread" when it still needs reading. */
+  status: "ready" | "reading" | "unread" | "failed";
+  error: string | null;
+  image_url: string | null;
   created_at: string;
 }
 
@@ -198,6 +226,7 @@ export interface Idea {
   rationale: string | null;
   media_ids: string[];
   needs_production: boolean;
+  language: string | null;
   status: IdeaStatus;
   origin: "ai" | "manual";
   batch_id: string | null;
@@ -291,6 +320,7 @@ export interface Brief {
   deliverable: string | null;
   specs: BriefSpecs;
   wishes: string | null;
+  language: string | null;
   media_ids: string[];
   content: string;
   status: "generating" | "draft" | "final" | "failed";
@@ -354,7 +384,15 @@ export interface AppSettings {
   models: ModelSettings;
   effort: { planner: string; visual: string; brief: string; brain: string };
   planner: { postsPerWeek: number; defaultPlatforms: Platform[] };
-  drive: { syncMinutes: number; aiExtract: boolean; autoAnalyzeImages: boolean };
+  drive: {
+    syncMinutes: number;
+    aiExtract: boolean;
+    autoAnalyzeImages: boolean;
+    /** Copy events and uploads made in the platform into the linked Drive folder. */
+    mirror: boolean;
+    /** Bring in events and files that appear in the linked Drive folder. */
+    importEvents: boolean;
+  };
   refusalFallback: boolean;
 }
 
@@ -367,7 +405,14 @@ export interface SecretInfo {
 export interface ProviderStatus {
   claude: SecretInfo;
   gemini: SecretInfo;
-  drive: SecretInfo & { email: string | null };
+  /** `set` is true when either kind of Drive connection exists. */
+  drive: SecretInfo & {
+    /** Service account email, when one is saved. */
+    email: string | null;
+    /** Which connection is used: a signed-in Google account wins over a service account. */
+    mode: "google" | "service" | null;
+    google: { clientSet: boolean; connected: boolean; email: string | null };
+  };
 }
 
 export interface Bootstrap {

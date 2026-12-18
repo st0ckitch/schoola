@@ -48,13 +48,13 @@ export function activityHref(item: ActivityItem): string | null {
     case "chat":
       return `/brain?tab=ask&thread=${item.entity_id}`;
     case "reference_post":
-      return "/knowledge?tab=posts";
+      return "/brain?tab=examples";
     case "asset":
       return "/settings?tab=brand";
     case "school":
       return area === "drive" ? "/knowledge" : "/settings?tab=brand";
     default:
-      return area === "settings" ? "/settings" : area === "knowledge" ? "/knowledge?tab=posts" : null;
+      return area === "settings" ? "/settings" : area === "knowledge" ? "/brain?tab=examples" : null;
   }
 }
 

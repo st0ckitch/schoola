@@ -4,9 +4,9 @@ import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, defaultCanvas } from "@/lib/
 import { logActivity } from "./activity";
 import { claudeConfigured } from "./ai/anthropic";
 import { writeBrief } from "./ai/brief";
-import { designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
+import { copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
 import { geminiConfigured } from "./ai/gemini";
-import { analyzeImage, analyzeVideo, extractBrand, learnVoice } from "./ai/understand";
+import { analyzeImage, analyzeVideo, extractBrand, learnVoice, readPostScreenshot } from "./ai/understand";
 import { all, find, get, insert, list, remove, run, update } from "./db";
 import { type JobContext, describeError, startJob } from "./jobs";
 import { mediaByIds } from "./media";
@@ -71,7 +71,7 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
   let copyDone = !!Object.keys(copy.platforms ?? {}).length;
   try {
     if (options.target !== "visual") {
-      stage(`Writing the copy with ${settings.models.copyProvider === "gemini" ? "Gemini" : "Claude"}`, 0.15);
+      stage(`Writing the copy with ${copyEngine() === "gemini" ? "Gemini" : "Claude"}`, 0.15);
       const revise = !!options.feedback?.trim() && copyDone;
       const written = await writeCopy({
         school,
@@ -237,6 +237,7 @@ export interface PlanRequest {
   event_ids?: string[] | null;
   note?: string | null;
   per_week?: number | null;
+  language?: string | null;
 }
 
 export function startPlan(request: PlanRequest, actor: Actor) {
@@ -275,6 +276,7 @@ export function startPlan(request: PlanRequest, actor: Actor) {
       note: request.note,
       perWeek: request.per_week ?? settings.planner.postsPerWeek,
       platforms: settings.planner.defaultPlatforms,
+      language: request.language,
     });
     job.stage("Scheduling", 0.9);
     const batch = uid("batch");
@@ -296,6 +298,7 @@ export function startPlan(request: PlanRequest, actor: Actor) {
         rationale: idea.rationale,
         media_ids: idea.media_ids.filter((id) => mediaIds.has(id)),
         needs_production: idea.needs_production,
+        language: request.language ?? null,
         status: "scheduled",
         origin: "ai",
         batch_id: batch,
@@ -493,13 +496,40 @@ export function startBrandExtraction(assetId: string, actor: Actor) {
   });
 }
 
+/** Reads screenshots of published posts one by one, so each shows up as soon as it is done. */
+export function startExampleReading(ids: string[], schoolId: string, actor: Actor) {
+  const school = find<School>("schools", schoolId);
+  if (!claudeConfigured()) {
+    // Without Claude the screenshots are kept; their text can be typed in or read later.
+    return null;
+  }
+  for (const id of ids) update("reference_posts", id, { status: "reading", error: null });
+  return startJob({ type: "examples.read", label: `Reading ${ids.length} post screenshot${ids.length === 1 ? "" : "s"}`, school_id: schoolId, user: actor }, async (job) => {
+    let done = 0;
+    const failures: string[] = [];
+    await mapLimit(ids, 2, async (id) => {
+      job.stage(`Reading screenshot ${done + 1} of ${ids.length}`, done / ids.length);
+      try {
+        await readPostScreenshot(id);
+      } catch (error) {
+        failures.push(describeError(error));
+        update("reference_posts", id, { status: "failed", error: describeError(error) });
+      }
+      done++;
+    });
+    if (failures.length === ids.length) throw new Error(failures[0]);
+    logActivity({ user: actor, school_id: schoolId, type: "knowledge.post", title: `Read ${ids.length - failures.length} post screenshot${ids.length - failures.length === 1 ? "" : "s"} for ${school?.short_name ?? "the school"}` });
+    return { read: ids.length - failures.length, failed: failures.length };
+  });
+}
+
 export function startVoiceLearning(schoolId: string, actor: Actor) {
   const school = find<School>("schools", schoolId);
   if (!school) throw new Error("School not found");
   return startJob({ type: "voice.learn", label: `Learning the ${school.short_name} voice`, school_id: schoolId, user: actor }, async (job) => {
-    job.stage("Claude is studying the real posts", 0.4);
+    job.stage("Claude is studying the post examples", 0.4);
     await learnVoice(schoolId);
-    logActivity({ user: actor, school_id: schoolId, type: "brand.voice", entity: "school", entity_id: schoolId, title: `Learned the ${school.short_name} writing style from real posts` });
+    logActivity({ user: actor, school_id: schoolId, type: "brand.voice", entity: "school", entity_id: schoolId, title: `Learned the ${school.short_name} writing style from its post examples` });
     return { ok: true };
   });
 }

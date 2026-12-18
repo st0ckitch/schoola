@@ -1,11 +1,15 @@
 import type { EventItem, MediaItem, ReferencePost, School } from "@/lib/types";
 import { logActivity } from "../activity";
 import { all, find, get, insert, list, remove, update } from "../db";
-import { badRequest, notFound, oneOf, requireString, route } from "../http";
+import { HttpError, badRequest, notFound, oneOf, requireString, route } from "../http";
 import { mediaForEvent, mediaRow, originalResponse, present, thumbResponse } from "../media";
-import { startAnalysis } from "../pipeline";
+import { mirrorStatus, queueCopy, queueMissingCopies, trashCopy } from "../mirror";
+import { startAnalysis, startExampleReading } from "../pipeline";
 import { getSettings } from "../settings";
-import { dropVariants, guessMime, removeStored, storeUpload } from "../storage";
+import { dropVariants, fileResponse, guessMime, removeStored, storeBuffer, storeUpload } from "../storage";
+import { abortUpload, appendChunk, beginUpload, finishUpload, uploadRow } from "../uploads";
+import { uploadPath } from "../paths";
+import { MAX_EXAMPLES } from "@/lib/constants";
 import { isISODate, now, pick, todayIn, uid } from "../util";
 
 // ---- Events -----------------------------------------------------------------------
@@ -76,6 +80,7 @@ route("POST", "events", async (ctx) => {
   const id = uid("evt");
   insert("events", { id, school_id: school.id, ...values, source: "manual", created_at: now(), updated_at: now() });
   logActivity({ user: ctx.user, school_id: school.id, type: "event.created", entity: "event", entity_id: id, title: `Added event “${values.title}”`, detail: [values.starts_on, values.highlight ? "highlighted" : null].filter(Boolean).join(" · ") || null });
+  queueCopy(id);
   return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, id)[0];
 });
 
@@ -104,6 +109,8 @@ route("PATCH", "events/:id", async (ctx) => {
   } else if (Object.keys(patch).some((key) => key !== "locked")) {
     logActivity({ user: ctx.user, school_id: event.school_id, type: "event.updated", entity: "event", entity_id: event.id, title: `Updated event “${(patch.title as string) ?? event.title}”`, detail: Object.keys(patch).filter((key) => key !== "locked").join(", ").replace(/_/g, " ") });
   }
+  // The Drive copy of an event made here follows its name, date and description.
+  if (event.source === "manual" && Object.keys(patch).some((key) => LOCKABLE.includes(key) || key === "highlight")) queueCopy(event.id);
   return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, event.id)[0];
 });
 
@@ -115,9 +122,23 @@ route("DELETE", "events/:id", (ctx) => {
     dropVariants(media.id);
   }
   remove("events", event.id);
+  // An event made here takes its Drive folder with it (to Drive's bin, where it can be restored);
+  // otherwise the next sync would bring the event straight back.
+  if (event.source === "manual" && event.drive_folder_id) void trashCopy(event.drive_folder_id);
   logActivity({ user: ctx.user, school_id: event.school_id, type: "event.deleted", title: `Deleted event “${event.title}”` });
   return { ok: true };
 });
+
+route("POST", "events/:id/copy-to-drive", (ctx) => {
+  const event = find<EventItem>("events", ctx.params.id);
+  if (!event) throw notFound("Event not found");
+  const status = mirrorStatus();
+  if (!status.on) throw badRequest(status.reason ?? "Copying to Drive is off");
+  queueCopy(event.id);
+  return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, event.id)[0];
+});
+
+route("POST", "drive/copy-missing", () => ({ queued: queueMissingCopies() }), { admin: true });
 
 // ---- Media ------------------------------------------------------------------------
 
@@ -140,7 +161,48 @@ route("POST", "events/:id/media", async (ctx) => {
     created.push(present(mediaRow(id)!));
   }
   logActivity({ user: ctx.user, school_id: event.school_id, type: "media.uploaded", entity: "event", entity_id: event.id, title: `Uploaded ${created.length} file${created.length === 1 ? "" : "s"} to “${event.title}”` });
+  queueCopy(event.id);
   return created;
+});
+
+// Large files come in pieces: open an upload, send the pieces in order, then finish it.
+route("POST", "uploads", async (ctx) => {
+  const body = await ctx.json();
+  const event = find<EventItem>("events", body.event_id);
+  if (!event) throw notFound("Event not found");
+  return beginUpload({ event_id: event.id, school_id: event.school_id, name: body.name, size: body.size, mime: body.mime, user_id: ctx.user.id });
+});
+
+route("PUT", "uploads/:id", async (ctx) => {
+  const upload = uploadRow(ctx.params.id);
+  if (!upload) throw notFound("This upload is no longer open. Start it again.");
+  try {
+    return { received: await appendChunk(upload, Number(ctx.query.get("offset")), ctx.req.body) };
+  } catch (error) {
+    // Tell the browser where to resume from instead of making it guess.
+    if (error instanceof HttpError && error.code === "offset") return Response.json({ error: error.message, received: upload.received }, { status: 409 });
+    throw error;
+  }
+});
+
+route("POST", "uploads/:id/complete", async (ctx) => {
+  const upload = uploadRow(ctx.params.id);
+  if (!upload) throw notFound("This upload is no longer open. Start it again.");
+  const event = find<EventItem>("events", upload.event_id);
+  if (!event) {
+    abortUpload(upload);
+    throw notFound("The event was deleted while the file was uploading");
+  }
+  const mediaId = await finishUpload(upload);
+  logActivity({ user: ctx.user, school_id: event.school_id, type: "media.uploaded", entity: "event", entity_id: event.id, title: `Uploaded “${upload.name}” to “${event.title}”` });
+  queueCopy(event.id);
+  return present(mediaRow(mediaId)!);
+});
+
+route("DELETE", "uploads/:id", (ctx) => {
+  const upload = uploadRow(ctx.params.id);
+  if (upload) abortUpload(upload);
+  return { ok: true };
 });
 
 route("GET", "media", (ctx) => {
@@ -162,13 +224,17 @@ route("GET", "media", (ctx) => {
   return rows.map(present);
 });
 
-route("DELETE", "media/:id", (ctx) => {
+route("DELETE", "media/:id", async (ctx) => {
   const row = mediaRow(ctx.params.id);
   if (!row) throw notFound("Media not found");
   if (row.source === "drive") {
-    // Drive stays the source of truth: hide it here; it returns if the file is still in the folder on the next sync.
-    throw badRequest("This file lives in Google Drive. Remove it from the Drive folder and sync again.");
+    // The file lives in Drive, so it has to go from there too or the next sync brings it back.
+    if (!(await trashCopy(row.drive_file_id))) throw badRequest("This file lives in Google Drive and could not be removed from there. Remove it in the Drive folder, then sync again.");
+    update("media", row.id, { removed: true });
+    dropVariants(row.id);
+    return { ok: true };
   }
+  if (row.drive_file_id) void trashCopy(row.drive_file_id);
   removeStored(row.path);
   dropVariants(row.id);
   remove("media", row.id);
@@ -208,23 +274,40 @@ route("POST", "media/analyze", async (ctx) => {
   return { job: startAnalysis(ids, schoolId, ctx.user, label) };
 });
 
-// ---- Real posts -------------------------------------------------------------------
+// ---- Post examples ----------------------------------------------------------------
+// Real published posts the brain studies: pasted text, screenshots, or both. Each school keeps
+// its best twenty, which is enough to learn a style from and few enough to read every time.
 
 const PLATFORMS = ["instagram", "facebook", "linkedin"] as const;
 const FORMATS = ["video", "carousel", "static", "story"] as const;
 
+type ExampleRow = Omit<ReferencePost, "image_url"> & { image_path: string | null; image_mime: string | null };
+const presentExample = ({ image_path, image_mime: _mime, ...post }: ExampleRow): ReferencePost => {
+  void _mime;
+  return { ...post, image_url: image_path ? `/api/reference-posts/${post.id}/image` : null };
+};
+const example = (id: string) => find<ExampleRow>("reference_posts", id);
+const exampleCount = (schoolId: string) => get<{ n: number }>("SELECT COUNT(*) AS n FROM reference_posts WHERE school_id = ?", schoolId)?.n ?? 0;
+
+function roomFor(schoolId: string, wanted: number): number {
+  const room = MAX_EXAMPLES - exampleCount(schoolId);
+  if (room <= 0) throw badRequest(`This school already has ${MAX_EXAMPLES} examples, which is the most the brain keeps. Remove one to add another.`);
+  return Math.min(room, wanted);
+}
+
 route("GET", "reference-posts", (ctx) => {
   const school = ctx.query.get("school");
-  return list<ReferencePost>(
+  return list<ExampleRow>(
     "reference_posts",
-    `SELECT * FROM reference_posts ${school ? "WHERE school_id = ?" : ""} ORDER BY pinned DESC, COALESCE(posted_at, created_at) DESC LIMIT 300`,
+    `SELECT * FROM reference_posts ${school ? "WHERE school_id = ?" : ""} ORDER BY pinned DESC, created_at DESC LIMIT 300`,
     ...(school ? [school] : []),
-  );
+  ).map(presentExample);
 });
 
 route("POST", "reference-posts", async (ctx) => {
   const body = await ctx.json();
   if (!find("schools", body.school_id)) throw badRequest("Choose a school");
+  roomFor(body.school_id, 1);
   const id = uid("ref");
   insert("reference_posts", {
     id,
@@ -237,10 +320,11 @@ route("POST", "reference-posts", async (ctx) => {
     metrics: body.metrics && typeof body.metrics === "object" ? body.metrics : {},
     source: "manual",
     pinned: !!body.pinned,
+    status: "ready",
     created_at: now(),
   });
-  logActivity({ user: ctx.user, school_id: body.school_id, type: "knowledge.post", entity: "reference_post", entity_id: id, title: "Added a real post to the style library" });
-  return find<ReferencePost>("reference_posts", id);
+  logActivity({ user: ctx.user, school_id: body.school_id, type: "knowledge.post", entity: "reference_post", entity_id: id, title: "Added a post example" });
+  return presentExample(example(id)!);
 });
 
 /** Bulk paste: posts separated by a line containing only --- (or by two blank lines). */
@@ -251,25 +335,72 @@ route("POST", "reference-posts/import", async (ctx) => {
   const text = requireString(body.text, "Posts", 200_000);
   const chunks = (/^\s*-{3,}\s*$/m.test(text) ? text.split(/^\s*-{3,}\s*$/m) : text.split(/\n\s*\n\s*\n+/)).map((chunk) => chunk.trim()).filter((chunk) => chunk.length > 15);
   if (!chunks.length) throw badRequest("No posts were found in the text");
-  for (const caption of chunks.slice(0, 200)) {
-    insert("reference_posts", { id: uid("ref"), school_id: body.school_id, platform, caption: caption.slice(0, 8000), metrics: {}, source: "manual", pinned: false, created_at: now() });
+  const take = roomFor(body.school_id, chunks.length);
+  for (const caption of chunks.slice(0, take)) {
+    insert("reference_posts", { id: uid("ref"), school_id: body.school_id, platform, caption: caption.slice(0, 8000), metrics: {}, source: "manual", pinned: false, status: "ready", created_at: now() });
   }
-  logActivity({ user: ctx.user, school_id: body.school_id, type: "knowledge.post", title: `Imported ${Math.min(chunks.length, 200)} real posts into the style library` });
-  return { imported: Math.min(chunks.length, 200) };
+  logActivity({ user: ctx.user, school_id: body.school_id, type: "knowledge.post", title: `Added ${take} post example${take === 1 ? "" : "s"}` });
+  return { imported: take, skipped: chunks.length - take };
+});
+
+/** Screenshots of published posts. The brain reads each one: the caption word for word, and how the post looks. */
+route("POST", "reference-posts/screenshots", async (ctx) => {
+  const form = await ctx.form();
+  const schoolId = String(form.get("school_id") ?? "");
+  if (!find("schools", schoolId)) throw badRequest("Choose a school");
+  const platformValue = form.get("platform");
+  const platform = platformValue ? oneOf(platformValue, PLATFORMS, "Platform") : "instagram";
+  const files = form.getAll("files").filter((item): item is File => item instanceof File);
+  if (!files.length) throw badRequest("Choose one or more screenshots");
+  const take = roomFor(schoolId, files.length);
+  const ids: string[] = [];
+  for (const file of files.slice(0, take)) {
+    const mime = guessMime(file.name, file.type);
+    if (!/^image\/(png|jpe?g|webp|gif)$/.test(mime)) throw badRequest(`“${file.name}” is not a PNG, JPG or WebP image`);
+    if (file.size > 15 * 1024 * 1024) throw badRequest(`“${file.name}” is larger than 15 MB`);
+    const stored = await storeBuffer(Buffer.from(await file.arrayBuffer()), `examples/${schoolId}`, file.name, mime);
+    const id = uid("ref");
+    insert("reference_posts", { id, school_id: schoolId, platform, caption: "", metrics: {}, source: "screenshot", pinned: false, image_path: stored.path, image_mime: mime, status: "unread", created_at: now() });
+    ids.push(id);
+  }
+  logActivity({ user: ctx.user, school_id: schoolId, type: "knowledge.post", title: `Added ${ids.length} post screenshot${ids.length === 1 ? "" : "s"} as examples` });
+  return { added: ids.length, skipped: files.length - take, job: startExampleReading(ids, schoolId, ctx.user) };
+});
+
+route("POST", "reference-posts/:id/read", (ctx) => {
+  const post = example(ctx.params.id);
+  if (!post?.image_path) throw notFound("Screenshot not found");
+  return { job: startExampleReading([post.id], post.school_id, ctx.user) };
+});
+
+route("GET", "reference-posts/:id/image", (ctx) => {
+  const post = example(ctx.params.id);
+  if (!post?.image_path) throw notFound("Screenshot not found");
+  return fileResponse(uploadPath(post.image_path), post.image_mime ?? "image/png", ctx.req);
 });
 
 route("PATCH", "reference-posts/:id", async (ctx) => {
-  if (!find("reference_posts", ctx.params.id)) throw notFound("Post not found");
+  const post = example(ctx.params.id);
+  if (!post) throw notFound("Post not found");
   const body = await ctx.json();
-  const patch = pick(body, ["caption", "url", "pinned", "posted_at", "metrics"]);
+  const patch = pick(body, ["caption", "url", "pinned", "posted_at", "metrics", "notes"]);
   if ("platform" in body) patch.platform = oneOf(body.platform, PLATFORMS, "Platform");
   if ("media_type" in body) patch.media_type = body.media_type ? oneOf(body.media_type, FORMATS, "Format") : null;
-  update("reference_posts", ctx.params.id, patch);
-  return find<ReferencePost>("reference_posts", ctx.params.id);
+  // A caption typed by hand makes a screenshot usable even when it could not be read.
+  if (typeof patch.caption === "string" && patch.caption.trim() && post.status !== "ready") {
+    patch.status = "ready";
+    patch.error = null;
+  }
+  update("reference_posts", post.id, patch);
+  return presentExample(example(post.id)!);
 });
 
 route("DELETE", "reference-posts/:id", (ctx) => {
-  remove("reference_posts", ctx.params.id);
+  const post = example(ctx.params.id);
+  if (post) {
+    removeStored(post.image_path);
+    remove("reference_posts", post.id);
+  }
   return { ok: true };
 });
 

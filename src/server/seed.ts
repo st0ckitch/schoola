@@ -209,7 +209,7 @@ export function seedDefaults(d: DB) {
        VALUES (?, ?, ?, ?, ?, ?, ?, '{}', ?, ?)`,
     );
     for (const s of SCHOOLS) {
-      school.run(s.id, s.short_name, s.name, s.website, JSON.stringify(s.colors), JSON.stringify(s.fonts), JSON.stringify(["English"]), s.sort, t);
+      school.run(s.id, s.short_name, s.name, s.website, JSON.stringify(s.colors), JSON.stringify(s.fonts), JSON.stringify(["English", "Georgian"]), s.sort, t);
     }
     const instruction = d.prepare(
       `INSERT INTO instructions (id, scope, topic, title, content, enabled, sort, created_at, updated_at)

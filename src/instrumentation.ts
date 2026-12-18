@@ -6,4 +6,15 @@ export async function register() {
   db();
   const { startScheduler } = await import("@/server/sync");
   startScheduler();
+  const { clearStaleUploads } = await import("@/server/uploads");
+  clearStaleUploads();
+  // Events and files that had not reached Drive when the server last stopped are picked up again.
+  const { queueMissingCopies } = await import("@/server/mirror");
+  setTimeout(() => {
+    try {
+      queueMissingCopies();
+    } catch (error) {
+      console.error("[drive copy]", error);
+    }
+  }, 15_000).unref?.();
 }

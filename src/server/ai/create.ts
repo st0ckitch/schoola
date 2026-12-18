@@ -9,10 +9,53 @@ import { imageBuffer, mediaByIds } from "../media";
 import { uploadPath } from "../paths";
 import { getSettings } from "../settings";
 import { clip, isISODate, todayIn, weekdayName } from "../util";
-import { type Block, claudeJSON, claudeText, imageBlock, textBlock } from "./anthropic";
+import { type Block, claudeConfigured, claudeJSON, claudeText, imageBlock, textBlock } from "./anthropic";
 import { describeMedia, eventBrief, playbookFor, roleFor, schoolKnowledge } from "./context";
 import { AIError } from "./errors";
-import { type GeminiInput, geminiImage, geminiJSON, geminiModels } from "./gemini";
+import { type GeminiInput, geminiConfigured, geminiImage, geminiJSON, geminiModels } from "./gemini";
+
+// ---- Language -----------------------------------------------------------------
+
+export interface ContentLanguage {
+  /** The language of everything set on the visual, and of a single-language caption. */
+  primary: "English" | "Georgian";
+  /** Captions carry both languages, the primary one first. */
+  both: boolean;
+  label: string;
+}
+
+/** Works out what "English", "Georgian", "Both" or nothing at all means for a given school. */
+export function contentLanguage(requested: string | null | undefined, school: Pick<School, "languages">): ContentLanguage {
+  const fallback = /georgian|ქართ/i.test(school.languages?.[0] ?? "") ? "Georgian" : "English";
+  const value = (requested ?? "").trim();
+  if (/both|bilingual|\+|\//i.test(value)) {
+    const other = fallback === "Georgian" ? "English" : "Georgian";
+    return { primary: fallback, both: true, label: `${fallback} and ${other}` };
+  }
+  const primary = /georgian|ქართ/i.test(value) ? "Georgian" : /english/i.test(value) ? "English" : fallback;
+  return { primary, both: false, label: primary };
+}
+
+const GEORGIAN_CRAFT =
+  "Write the Georgian from scratch as a native Georgian copywriter would: natural word order, current everyday vocabulary, no calques from English and no word-for-word translation. Use Georgian script throughout, Georgian quotation marks („ “) and the Georgian way of writing dates. Keep English only for proper names that the school itself writes in English.";
+
+function languageBrief(language: ContentLanguage, school: School): string {
+  const names = school.name_local ? ` In Georgian the school is called ${school.name_local}.` : "";
+  if (language.both) {
+    const other = language.primary === "Georgian" ? "English" : "Georgian";
+    return `${language.primary} and ${other}. Write every caption twice in the same post: the ${language.primary} version first, a blank line, then the ${other} version. Each version is written for its own readers, not translated line by line. Hashtags are shared. Everything on the visual itself (headline, slides, call to action, reel text) is in ${language.primary}. ${GEORGIAN_CRAFT}${names}`;
+  }
+  if (language.primary === "Georgian") return `Georgian (ქართული). Everything the audience reads is in Georgian: captions, headline, slides, call to action and reel text. ${GEORGIAN_CRAFT}${names}`;
+  return "English. British spelling. Everything the audience reads is in English.";
+}
+
+/** Copywriting goes to the engine chosen in Settings, or to the other one when only that one is connected. */
+export function copyEngine(): "gemini" | "claude" {
+  const wanted = getSettings().models.copyProvider;
+  if (wanted === "gemini" && !geminiConfigured() && claudeConfigured()) return "claude";
+  if (wanted === "claude" && !claudeConfigured() && geminiConfigured()) return "gemini";
+  return wanted;
+}
 
 const platformEnum = z.enum(["instagram", "facebook", "linkedin"]);
 const formatEnum = z.enum(["video", "carousel", "static", "story"]);
@@ -50,9 +93,11 @@ export async function planIdeas(input: {
   note?: string | null;
   perWeek: number;
   platforms: Platform[];
+  language?: string | null;
 }): Promise<{ summary: string; ideas: PlannedIdea[] }> {
   const settings = getSettings();
   const today = todayIn(settings.timezone);
+  const language = contentLanguage(input.language, input.school);
   const events = input.events.map((event) => eventBrief(event.id, { limit: 24 })).join("\n");
   const existing = input.existing
     .map((idea) => `- ${idea.scheduled_on ?? "unscheduled"} ${idea.scheduled_time ?? ""} · ${MEDIA_TYPE_LABEL[idea.format]} · ${idea.title}${idea.event_id ? ` [${idea.event_id}]` : ""}`)
@@ -77,6 +122,7 @@ How to decide:
 - Only schedule within the range, and never before today. Use the posting times in the house rules; where they say nothing, use weekdays around 12:30 or 19:00.
 - Default platforms: ${input.platforms.map((p) => PLATFORM_LABEL[p]).join(", ")}. Drop LinkedIn for purely informal content and stories.
 - The house rules in the knowledge base override all of the above where they differ.
+- Language: the posts in this plan will be published in ${language.label}. Write each idea's title, hook, concept and caption angle in ${language.primary}${language.primary === "Georgian" ? ` (${GEORGIAN_CRAFT})` : ""}. The summary and the rationale stay in English.
 ${input.note?.trim() ? `\nNote from the marketer for this plan:\n${input.note.trim()}\n` : ""}
 EVENTS TO PLAN AROUND
 ${events || "(no events in this window: propose only evergreen posts that the knowledge base supports, or return an empty plan)"}
@@ -148,13 +194,13 @@ function copyPrompt(request: CopyRequest): string {
   const media = mediaByIds(request.mediaIds);
   const playbook = playbookFor(request.mediaType, request.school.id);
   const wanted = request.platforms.map((p) => PLATFORM_LABEL[p]).join(", ");
-  const language = request.language || request.school.languages?.[0] || "English";
+  const language = contentLanguage(request.language, request.school);
   let text = `Write the copy for one social media post for ${request.school.name}.
 
 POST
 - Format: ${MEDIA_TYPE_LABEL[request.mediaType]}
 - Platforms: ${wanted}. Write a separate caption for each of these, adapted to how that platform reads. Return null for platforms not listed.
-- Language: ${language}${/\+|\/|bilingual/i.test(language) ? " (write both versions in each caption, the first language on top, separated by a blank line)" : ""}
+- Language: ${languageBrief(language, request.school)}
 ${request.scheduledOn ? `- Planned for: ${request.scheduledOn} (${weekdayName(request.scheduledOn)})\n` : ""}
 SUBJECT
 ${request.event ? eventBrief(request.event.id, { media: false }) : "A general post, not tied to a specific event."}
@@ -173,6 +219,9 @@ ${request.event ? eventBrief(request.event.id, { media: false }) : "A general po
   }
   if (playbook) text += `\nFORMAT PLAYBOOK\n${playbook}\n`;
   text += `
+HOW IT SHOULD SOUND
+Write it the way this school writes. The style guide and the post examples in the knowledge base are your model for structure, rhythm, copywriting techniques, emoji and hashtags: follow their habits (which emoji, how many, where; which hashtags recur and where they sit) rather than generic social media practice. Where there are no examples yet, follow the house rules.
+
 WHAT TO RETURN
 - title: an internal working title, eight words at most.
 - headline: the words that go on the visual itself. Seven words at most, no full stop.
@@ -197,7 +246,7 @@ export async function writeCopy(request: CopyRequest): Promise<{ copy: PostCopy;
   const prompt = copyPrompt(request);
   let out: z.infer<typeof CopyOut>;
   let model: string;
-  if (settings.models.copyProvider === "claude") {
+  if (copyEngine() === "claude") {
     model = settings.models.copyClaude;
     out = await claudeJSON({ task: "copy", system, knowledge, schema: CopyOut, maxTokens: 16000, effort: "medium", messages: [{ role: "user", content: prompt }] });
   } else {
@@ -265,14 +314,14 @@ function parseVisuals(text: string): DesignedVisual[] {
 }
 
 async function logoBlocks(school: School): Promise<{ blocks: Block[]; lines: string[]; assets: (Asset & { path: string })[] }> {
-  const logos = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY created_at, id LIMIT 4", school.id);
+  const logos = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY sort, created_at, id LIMIT 8", school.id);
   const blocks: Block[] = [];
   const lines: string[] = [];
   for (const logo of logos) {
     try {
       // Checkerboard-free preview on mid-grey so both light and dark logos are visible to the model.
-      const png = await sharp(uploadPath(logo.path), { density: 200 })
-        .resize({ width: 480, height: 480, fit: "inside", withoutEnlargement: true })
+      const png = await sharp(uploadPath(logo.path), { density: 150 })
+        .resize({ width: 360, height: 360, fit: "inside", withoutEnlargement: true })
         .flatten({ background: "#9a9a9a" })
         .png()
         .toBuffer();
@@ -283,6 +332,23 @@ async function logoBlocks(school: School): Promise<{ blocks: Block[]; lines: str
     }
   }
   return { blocks, lines, assets: logos };
+}
+
+/** The brand's own decorative graphics (patterns), which a layout may use as bands or backgrounds. */
+async function patternBlocks(school: School): Promise<{ blocks: Block[]; lines: string[] }> {
+  const patterns = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'pattern' ORDER BY sort, created_at, id LIMIT 3", school.id);
+  const blocks: Block[] = [];
+  const lines: string[] = [];
+  for (const pattern of patterns) {
+    try {
+      const png = await sharp(uploadPath(pattern.path), { density: 110 }).resize({ width: 420, height: 420, fit: "inside", withoutEnlargement: true }).flatten({ background: "#ffffff" }).png().toBuffer();
+      blocks.push(textBlock(`BRAND GRAPHIC "${pattern.label || pattern.name}":`), imageBlock(png, "image/png"));
+      lines.push(`- "${pattern.label || pattern.name}": /api/assets/${pattern.id}/file${pattern.width && pattern.height ? ` (${pattern.width}×${pattern.height}, vector)` : ""}`);
+    } catch {
+      // Left out when it cannot be shown.
+    }
+  }
+  return { blocks, lines };
 }
 
 export interface DesignRequest {
@@ -301,6 +367,8 @@ export interface DesignRequest {
   feedback?: string | null;
   /** Revise or rebuild only this slide (0-based). */
   only?: number | null;
+  /** Set on the single corrective pass for a layout that came back without a photo. */
+  corrective?: boolean;
 }
 
 function slideCount(request: DesignRequest): number {
@@ -322,23 +390,36 @@ function textForVisual(request: DesignRequest): string {
 }
 
 /** Picks photos for a design: the marketer's selection, or the best of what the event has. */
+/**
+ * Picks the photos a design is built on: the marketer's selection first, then the best of what
+ * the event has, so there is always real material from the event itself to work with.
+ */
 export function pickDesignMedia(request: { mediaIds: string[]; event: EventItem | null; mediaType: MediaType }): string[] {
   const limit = request.mediaType === "carousel" ? 8 : 4;
-  if (request.mediaIds.length) return request.mediaIds.slice(0, limit);
-  if (!request.event) return [];
+  const chosen = request.mediaIds.slice(0, limit);
+  if (!request.event || chosen.length >= limit) return chosen;
   const rows = list<{ id: string; kind: string; analysis_meta: { quality?: number } | null }>(
     "media",
-    "SELECT id, kind, analysis_meta FROM media WHERE event_id = ? AND removed = 0 ORDER BY name LIMIT 200",
+    "SELECT id, kind, analysis_meta FROM media WHERE event_id = ? AND removed = 0 ORDER BY name LIMIT 400",
     request.event.id,
-  );
-  const images = rows.filter((row) => row.kind === "image");
-  const pool = images.length ? images : rows;
-  return pool
-    .map((row, order) => ({ id: row.id, score: (row.analysis_meta?.quality ?? 3) * 1000 - order }))
-    .sort((a, b) => b.score - a.score)
-    .slice(0, limit)
-    .map((row) => row.id);
+  ).filter((row) => !chosen.includes(row.id));
+  // Photos first; stills from the event's videos only when there are not enough photos.
+  const ranked = (kind: string) =>
+    rows
+      .filter((row) => row.kind === kind)
+      .map((row, order) => ({ id: row.id, score: (row.analysis_meta?.quality ?? 3) * 1000 - order }))
+      .sort((a, b) => b.score - a.score)
+      .map((row) => row.id);
+  return [...chosen, ...ranked("image"), ...ranked("video")].slice(0, limit);
 }
+
+/** True when a layout actually shows one of the photos it was given. */
+function usesPhoto(html: string, mediaIds: string[]): boolean {
+  return mediaIds.some((id) => html.includes(`/api/media/${id}/file`));
+}
+
+const NO_PHOTOS = (event: EventItem) =>
+  new AIError(`“${event.title}” has no photos or videos yet, and every visual is built on the event's own pictures. Add photos to the event in the Knowledge Base, then generate the visual again.`, "claude");
 
 export async function designVisuals(request: DesignRequest, onVisual?: (visual: DesignedVisual) => void): Promise<{ visuals: DesignedVisual[]; model: string }> {
   const settings = getSettings();
@@ -355,11 +436,17 @@ export async function designVisuals(request: DesignRequest, onVisual?: (visual: 
     content.push(textBlock(`PHOTO ${item.id}${item.kind === "video" ? " (still from a video)" : ""}:`), imageBlock(buffer));
     photoLines.push(`- ${item.id}: /api/media/${item.id}/file?w=1600${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${focal}${item.analysis ? ` · ${clip(item.analysis, 220)}` : ""}`);
   }
+  // Posts about an event are always built on that event's own pictures.
+  const photoIds = photoLines.map((line) => line.slice(2, line.indexOf(":")));
+  if (request.event && !photoIds.length) throw NO_PHOTOS(request.event);
   const logos = await logoBlocks(request.school);
   content.push(...logos.blocks);
+  const patterns = await patternBlocks(request.school);
+  content.push(...patterns.blocks);
 
   const fonts = request.school.fonts ?? { heading: "Inter", body: "Inter" };
-  const georgian = /georgian|ქართ/i.test(`${request.language ?? ""} ${(request.school.languages ?? []).join(" ")}`);
+  const language = contentLanguage(request.language, request.school);
+  const georgian = language.primary === "Georgian";
   const available = FONT_CATALOG.map((font) => font.family);
   const vertical = canvas.height / canvas.width > 1.6;
   const what =
@@ -382,7 +469,7 @@ export async function designVisuals(request: DesignRequest, onVisual?: (visual: 
 
 WHAT IT SAYS
 ${textForVisual(request)}
-Language of the text: ${request.language || request.school.languages?.[0] || "English"}. Use these words as given; you may break lines and drop a supporting line that does not fit, but do not rewrite the message.
+Language of the text: ${language.primary}. Use these words as given; you may break lines and drop a supporting line that does not fit, but do not rewrite or translate the message.
 
 WHAT IT IS FOR
 ${request.event ? eventBrief(request.event.id, { media: false }) : "A general post, not tied to a specific event."}${request.idea?.concept ? `\nIdea: ${request.idea.concept}` : ""}${request.direction?.trim() ? `\nDirection from the marketer: ${request.direction.trim()}` : ""}
@@ -393,10 +480,15 @@ BRAND KIT
 - Other loaded families you may use sparingly if the brand guidelines call for them: ${available.join(", ")}.
 - Logos:
 ${logos.lines.length ? logos.lines.join("\n") : "  none on file: leave the logo out and set the school's short name in type instead, small."}
-  Use one logo, small, in the same corner on every slide. Choose the version that contrasts with what sits behind it. Never recolour, stretch, crop or redraw a logo.
+  Use one logo, small, in the same corner on every slide. Choose the version made for what sits behind it (its name says which background it is for)${georgian ? "; prefer the Georgian version of the logo when there is one" : ""}. Never recolour, stretch, crop or redraw a logo.
+${patterns.lines.length ? `- Brand graphics (the school's own patterns; optional, as a band, corner or panel background, never over a face):\n${patterns.lines.join("\n")}\n` : ""}- Follow the brand guidelines in the knowledge base, including the school's own social post layouts, wherever they are described.
 
-PHOTOS YOU CAN USE
-${photoLines.length ? `Attached above in this order. Reference them by the URL given.\n${photoLines.join("\n")}` : "None are available. Make a typographic design on brand colours; do not use placeholder image boxes."}
+PHOTOS
+${
+  photoLines.length
+    ? `These are real photographs from the event, attached above in this order. Reference them by the URL given.\n${photoLines.join("\n")}\n${count > 1 ? "Every slide" : "The design"} must be built on one of these photographs, shown large (at least half of the canvas, full-bleed or cropped into a brand shape). Never deliver a text-only ${count > 1 ? "slide" : "design"}, never invent or imply imagery that is not in these photos, and use a different photo on each slide for as long as they last.`
+    : "None are available. Make a typographic design on brand colours; do not use placeholder image boxes."
+}
 ${playbook ? `\nFORMAT PLAYBOOK\n${playbook}\n` : ""}
 HOW TO DELIVER
 - Return ${count === 1 ? "one block" : `${count} blocks`} of the form <visual index="N" note="one line on the design choice">…</visual> and nothing outside ${count === 1 ? "it" : "them"}.
@@ -436,6 +528,32 @@ The work of a senior brand designer at a leading independent school: one clear f
   const visuals = parseVisuals(result.text);
   if (!visuals.length) throw new AIError("Claude did not return a usable layout. Try again, or add more direction.", "claude");
   if (onVisual) while (emitted < visuals.length) onVisual(visuals[emitted++]);
+
+  // A layout that came back without any of the photos gets one corrective pass.
+  if (photoIds.length && !request.corrective) {
+    for (const visual of visuals) {
+      if (usesPhoto(visual.html, photoIds)) continue;
+      const only = request.only ?? visual.index;
+      const current: { html: string }[] = [];
+      current[only] = { html: visual.html };
+      try {
+        const fixed = await designVisuals({
+          ...request,
+          current,
+          only,
+          corrective: true,
+          feedback: `${request.feedback?.trim() ? `${request.feedback.trim()}\n` : ""}This layout does not show any of the event's photographs. Rebuild it around one of the photos listed, shown large, keeping the same words and the same design system.`,
+        });
+        if (fixed.visuals[0] && usesPhoto(fixed.visuals[0].html, photoIds)) {
+          visual.html = fixed.visuals[0].html;
+          visual.note = fixed.visuals[0].note;
+          onVisual?.(visual);
+        }
+      } catch {
+        // The first version stands if the correction fails.
+      }
+    }
+  }
   return { visuals, model: result.model };
 }
 
@@ -448,10 +566,15 @@ export async function renderImageVisual(request: DesignRequest, slide: number, s
   const input: GeminiInput[] = [];
   const total = request.mediaType === "carousel" ? Math.max(1, request.copy.slides?.length ?? 1) : 1;
   const photo = media.length ? media[Math.min(slide, media.length - 1)] : null;
+  let hasPhoto = false;
   if (photo) {
     const buffer = await imageBuffer(photo, 1600);
-    if (buffer) input.push({ type: "text", text: "Photo to build the design around (keep the people and scene exactly as they are):" }, { type: "image", data: buffer.toString("base64"), mime_type: "image/jpeg" });
+    if (buffer) {
+      hasPhoto = true;
+      input.push({ type: "text", text: "Photo to build the design around (keep the people and scene exactly as they are; do not add, remove or redraw anyone):" }, { type: "image", data: buffer.toString("base64"), mime_type: "image/jpeg" });
+    }
   }
+  if (request.event && !hasPhoto) throw NO_PHOTOS(request.event);
   const logos = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY created_at, id LIMIT 1", request.school.id);
   if (logos[0]) {
     try {

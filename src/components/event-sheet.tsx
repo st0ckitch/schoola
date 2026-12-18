@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, Clapperboard, ExternalLink, FolderSync, Images, ScanEye, Sparkles, Star, Trash2, Upload } from "lucide-react";
+import { CalendarDays, Check, Clapperboard, CloudUpload, ExternalLink, FolderSync, ScanEye, Sparkles, Star, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -8,10 +8,55 @@ import useSWR from "swr";
 import type { EventItem, Job, MediaItem } from "@/lib/types";
 import { api, attempt, followJob } from "@/lib/client";
 import { dateRange, plural, relativeDay, timeAgo } from "@/lib/format";
+import { enqueueUploads, useUploads } from "@/lib/uploads";
 import { SchoolTag } from "./brand";
 import { MediaLightbox, MediaTile } from "./media";
 import { useApp, useRefresh } from "./providers";
-import { Button, Confirm, Field, Input, Notice, Pill, Sheet, Skeleton, Switch, Textarea } from "./ui";
+import { Button, Confirm, Field, Input, Notice, Pill, Sheet, Skeleton, Spinner, Switch, Textarea } from "./ui";
+import { UploadList, UploadZone } from "./upload";
+
+/** Where the event's copy in Google Drive stands. Says nothing when Drive is not in use. */
+function DriveCopy({ event, onRetry }: { event: EventItem; onRetry: () => void }) {
+  const link = event.drive_url ? (
+    <a href={event.drive_url} target="_blank" rel="noreferrer" className="flex shrink-0 items-center gap-1 font-medium text-ink-soft hover:text-ink">
+      Open folder <ExternalLink className="size-3.5" />
+    </a>
+  ) : null;
+  if (event.drive_state === "error") {
+    return (
+      <div className="flex items-start justify-between gap-3 rounded-2xl bg-amber-wash px-4 py-3 text-[12.5px] leading-relaxed text-amber-ink">
+        <span className="flex min-w-0 items-start gap-2">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span>Not copied to Google Drive. {event.drive_error}</span>
+        </span>
+        <button onClick={onRetry} className="shrink-0 font-medium underline underline-offset-2">
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (event.drive_state === "pending") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-wash px-4 py-3 text-[12.5px] text-muted">
+        <span className="flex items-center gap-2">
+          <Spinner className="size-3.5" /> Copying to Google Drive
+        </span>
+        {link}
+      </div>
+    );
+  }
+  if (event.drive_state === "synced") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-wash px-4 py-3 text-[12.5px] text-muted">
+        <span className="flex items-center gap-2">
+          <Check className="size-3.5 text-green-ink" /> Saved to Google Drive, with its photos and videos
+        </span>
+        {link}
+      </div>
+    );
+  }
+  return null;
+}
 
 const TEXT_FIELDS = ["title", "starts_on", "ends_on", "time_text", "location", "category", "purpose", "description", "audience", "key_messages"] as const;
 type TextField = (typeof TEXT_FIELDS)[number];
@@ -20,10 +65,15 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
   const router = useRouter();
   const { schoolById } = useApp();
   const refresh = useRefresh();
-  const { data, mutate } = useSWR<{ event: EventItem; media: MediaItem[] }>(eventId ? `events/${eventId}` : null);
+  const uploads = useUploads(eventId);
+  const uploading = uploads.some((item) => item.state === "waiting" || item.state === "sending");
+  const { data, mutate } = useSWR<{ event: EventItem; media: MediaItem[] }>(eventId ? `events/${eventId}` : null, {
+    // Keep watching while files are on their way to the server or to Drive.
+    refreshInterval: (latest) => (uploading || latest?.event.drive_state === "pending" ? 3000 : 0),
+  });
   const [draft, setDraft] = React.useState<Partial<Record<TextField, string>>>({});
   const [saving, setSaving] = React.useState(false);
-  const [busy, setBusy] = React.useState<"analyse" | "upload" | null>(null);
+  const [busy, setBusy] = React.useState<"analyse" | null>(null);
   const [preview, setPreview] = React.useState<MediaItem | null>(null);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const fileInput = React.useRef<HTMLInputElement>(null);
@@ -85,16 +135,15 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
     setBusy(null);
   };
 
-  const upload = async (files: FileList | null) => {
-    if (!event || !files?.length) return;
-    setBusy("upload");
-    const form = new FormData();
-    for (const file of files) form.append("files", file);
-    const created = await attempt(() => api<MediaItem[]>(`events/${event.id}/media`, { form }));
-    if (created) toast.success(`Uploaded ${plural(created.length, "file")}`);
-    if (fileInput.current) fileInput.current.value = "";
-    setBusy(null);
-    await after();
+  const upload = (files: File[]) => {
+    if (!event || !files.length) return;
+    enqueueUploads(event.id, event.title, files);
+  };
+
+  const retryCopy = async () => {
+    if (!event) return;
+    await attempt(() => api(`events/${event.id}/copy-to-drive`, { method: "POST" }));
+    await mutate();
   };
 
   const school = schoolById(event?.school_id);
@@ -115,8 +164,8 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                 {dateRange(event.starts_on, event.ends_on)}
                 {event.starts_on ? ` · ${relativeDay(event.starts_on)}` : ""}
               </Pill>
-              <Pill tone="outline" icon={event.source === "drive" ? <FolderSync /> : undefined}>
-                {event.source === "drive" ? "From Drive" : "Added by hand"}
+              <Pill tone="outline" icon={event.source === "drive" ? <FolderSync /> : event.drive_state === "synced" ? <CloudUpload /> : undefined}>
+                {event.source === "drive" ? "From Drive" : event.drive_state === "synced" ? "Added here · saved to Drive" : "Added here"}
               </Pill>
             </>
           ) : null
@@ -232,10 +281,20 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                     </a>
                   ) : null}
                 </div>
-              ) : null}
+              ) : (
+                <DriveCopy event={event} onRetry={retryCopy} />
+              )}
             </section>
 
-            <section>
+            <section
+              onDragOver={(dragged) => {
+                if (dragged.dataTransfer.types.includes("Files")) dragged.preventDefault();
+              }}
+              onDrop={(dropped) => {
+                dropped.preventDefault();
+                upload([...dropped.dataTransfer.files]);
+              }}
+            >
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div>
                   <h3 className="text-[15px] font-medium">Media</h3>
@@ -245,27 +304,37 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                   </p>
                 </div>
                 <div className="flex gap-2">
-                  <input ref={fileInput} type="file" multiple accept="image/*,video/*" hidden onChange={(input) => upload(input.target.files)} />
-                  <Button size="sm" icon={<Upload />} loading={busy === "upload"} onClick={() => fileInput.current?.click()}>
-                    Upload
+                  <input
+                    ref={fileInput}
+                    type="file"
+                    multiple
+                    accept="image/*,video/*"
+                    hidden
+                    aria-label="Add photos and videos"
+                    onChange={(input) => {
+                      upload([...(input.target.files ?? [])]);
+                      input.target.value = "";
+                    }}
+                  />
+                  <Button size="sm" icon={<Upload />} onClick={() => fileInput.current?.click()}>
+                    Add photos and videos
                   </Button>
                   <Button size="sm" icon={<ScanEye />} loading={busy === "analyse"} disabled={!media.length} onClick={analyse}>
                     {pending ? `Analyse ${pending}` : "Analysed"}
                   </Button>
                 </div>
               </div>
+              <UploadList eventId={event.id} className="mb-3" />
               {media.length ? (
                 <div className="grid grid-cols-4 gap-2.5 sm:grid-cols-5">
                   {media.map((item) => (
                     <MediaTile key={item.id} item={item} onOpen={() => setPreview(item)} />
                   ))}
                 </div>
-              ) : (
-                <div className="flex flex-col items-center rounded-[20px] border border-dashed border-line-strong px-6 py-10 text-center">
-                  <Images className="mb-3 size-5 text-faint" />
-                  <p className="text-[13.5px] text-muted">{event.source === "drive" ? "The Drive folder has no photos or videos yet. They appear here after the next sync." : "Upload photos and videos, or keep them in the school's Drive folder."}</p>
-                </div>
+              ) : uploads.length ? null : (
+                <UploadZone onFiles={upload} />
               )}
+              {media.length ? <p className="mt-2.5 text-[12.5px] text-muted">Posts about this event are always built on these pictures. Drop more files anywhere on this panel to add them.</p> : null}
             </section>
           </div>
         )}
@@ -285,7 +354,12 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
           }
         }}
       >
-        “{event?.title}” and its uploaded media will be removed from the workspace. Files in Google Drive are not touched{event?.source === "drive" ? ", and the event comes back on the next sync while its folder exists" : ""}.
+        “{event?.title}” and its uploaded media will be removed from the workspace.{" "}
+        {event?.source === "drive"
+          ? "Its files in Google Drive are not touched, and the event comes back on the next sync while its folder exists."
+          : event?.drive_folder_id
+            ? "Its folder in Google Drive moves to Drive's bin, where it can be restored for 30 days."
+            : ""}
       </Confirm>
     </>
   );
