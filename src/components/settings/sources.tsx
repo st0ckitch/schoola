@@ -4,7 +4,7 @@ import { CalendarDays, Check, Copy, ExternalLink, FolderSync, Plug, TriangleAler
 import { useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
-import useSWR from "swr";
+import useSWR, { useSWRConfig } from "swr";
 import type { AppSettings, Job, School } from "@/lib/types";
 import { api, attempt, copyText, followJob } from "@/lib/client";
 import { plural, timeAgo } from "@/lib/format";
@@ -12,29 +12,12 @@ import { SchoolTag } from "../brand";
 import { useApp, useRefresh } from "../providers";
 import { Button, Card, Field, Input, Notice, Pill, SectionTitle, Segmented, Select, Switch, Textarea } from "../ui";
 
-interface CalendarStats {
-  id: string;
-  calendar_id: string | null;
-  calendar_name: string | null;
-  entries: number;
-  waiting: number;
-  failed: number;
-  error: string | null;
-  undated: number;
-}
-
 interface DriveStatus {
   mode: "google" | "service" | null;
   redirect_uri: string;
   copy: { on: boolean; reason: string | null };
   schools: { id: string; folder_url: string | null; owned: boolean; waiting: number; failed: number }[];
-  calendar: { granted: boolean; schools: CalendarStats[] };
-}
-
-interface CalendarChoice {
-  id: string;
-  name: string;
-  primary: boolean;
+  calendar: { granted: boolean; schools: { waiting: number }[] };
 }
 
 function Steps({ children }: { children: React.ReactNode[] }) {
@@ -139,104 +122,6 @@ function OwnedFolder({ school }: { school: School }) {
   );
 }
 
-/** Which Google Calendar a school's events are put into. */
-function CalendarRow({ school, stats, calendars, usable, disabled, onChanged }: { school: School; stats?: CalendarStats; calendars: CalendarChoice[]; usable: boolean; disabled: boolean; onChanged: () => void }) {
-  const { refresh } = useApp();
-  const [typing, setTyping] = React.useState(false);
-  const [value, setValue] = React.useState(school.calendar_id ?? "");
-  const [busy, setBusy] = React.useState<"save" | "retry" | null>(null);
-  React.useEffect(() => {
-    setValue(school.calendar_id ?? "");
-    setTyping(false);
-  }, [school.calendar_id]);
-  const listed = calendars.length > 0;
-  const known = calendars.some((calendar) => calendar.id === school.calendar_id);
-
-  const save = async (id: string, name: string | null) => {
-    setBusy("save");
-    const saved = await attempt(() => api(`schools/${school.id}`, { method: "PATCH", body: { calendar_id: id, calendar_name: name } }));
-    setBusy(null);
-    if (!saved) return setValue(school.calendar_id ?? "");
-    toast.success(id ? `${school.short_name} events now go to ${name ? `“${name}”` : "that calendar"}` : `${school.short_name} events are no longer put in a calendar`);
-    refresh();
-    onChanged();
-  };
-  const retry = async () => {
-    setBusy("retry");
-    await attempt(() => api("drive/copy-missing", { method: "POST" }));
-    setBusy(null);
-    onChanged();
-  };
-
-  return (
-    <div className="rounded-[18px] border border-line p-4">
-      <div className="mb-2.5 flex min-w-0 items-center gap-2">
-        <SchoolTag school={school} />
-        <span className="truncate text-[13.5px] font-medium">{school.name}</span>
-      </div>
-      {listed && !typing ? (
-        <Select
-          value={value}
-          disabled={disabled || !usable || busy === "save"}
-          aria-label={`${school.short_name} calendar`}
-          onChange={(event) => {
-            const id = event.target.value;
-            if (id === "__type") return setTyping(true);
-            setValue(id);
-            void save(id, calendars.find((calendar) => calendar.id === id)?.name ?? null);
-          }}
-        >
-          <option value="">Not put in a calendar</option>
-          {school.calendar_id && !known ? <option value={school.calendar_id}>{school.calendar_name ?? school.calendar_id}</option> : null}
-          {calendars.map((calendar) => (
-            <option key={calendar.id} value={calendar.id}>
-              {calendar.name}
-              {calendar.primary ? " (your own calendar)" : ""}
-            </option>
-          ))}
-          <option value="__type">Another calendar: paste its ID…</option>
-        </Select>
-      ) : (
-        <div className="flex gap-2">
-          <Input value={value} disabled={disabled || !usable} onChange={(event) => setValue(event.target.value)} placeholder="Calendar ID, for example …@group.calendar.google.com" aria-label={`${school.short_name} calendar ID`} />
-          {value.trim() !== (school.calendar_id ?? "") ? (
-            <Button variant="primary" loading={busy === "save"} disabled={disabled || !usable} onClick={() => save(value.trim(), null)}>
-              Save
-            </Button>
-          ) : listed ? (
-            <Button variant="ghost" onClick={() => setTyping(false)}>
-              Choose from list
-            </Button>
-          ) : null}
-        </div>
-      )}
-      {!school.calendar_id || !stats ? null : stats.failed ? (
-        <p className="mt-2.5 flex items-start gap-1.5 text-[12.5px] leading-snug text-rose-ink">
-          <TriangleAlert className="mt-px size-3.5 shrink-0" />
-          <span>
-            <span className="font-medium">{plural(stats.failed, "event")} not added.</span> {stats.error}{" "}
-            <button onClick={retry} disabled={busy === "retry"} className="font-medium underline underline-offset-2">
-              Try again
-            </button>
-          </span>
-        </p>
-      ) : stats.waiting ? (
-        <p className="mt-2.5 text-[12.5px] leading-snug text-muted">Adding {plural(stats.waiting, "event")}…</p>
-      ) : stats.entries || stats.undated ? (
-        <p className="mt-2.5 flex items-start gap-1.5 text-[12.5px] leading-snug text-muted">
-          {stats.entries ? <Check className="mt-px size-3.5 shrink-0 text-green-ink" /> : null}
-          <span>
-            {stats.entries ? `${plural(stats.entries, "event")} in the calendar.` : ""}
-            {stats.undated ? ` ${plural(stats.undated, "event")} without a date ${stats.undated === 1 ? "is" : "are"} left out until a date is set.` : ""}
-          </span>
-        </p>
-      ) : usable ? (
-        <p className="mt-2.5 text-[12.5px] leading-snug text-muted">Events you add for {school.short_name} will appear in this calendar.</p>
-      ) : null}
-    </div>
-  );
-}
-
 export function SourcesSettings() {
   const { boot, refresh, isAdmin } = useApp();
   const router = useRouter();
@@ -246,8 +131,7 @@ export function SourcesSettings() {
     // Keep counting while events are on their way to Drive or to the calendar.
     refreshInterval: (latest) => (latest && [...latest.schools, ...latest.calendar.schools].some((school) => school.waiting) ? 3000 : 0),
   });
-  const calendarReady = !!drive.mode && drive.calendar;
-  const { data: calendarList, mutate: reloadCalendars } = useSWR<{ calendars: CalendarChoice[]; error: string | null }>(isAdmin && calendarReady ? "calendar/list" : null, { revalidateOnFocus: false });
+  const { mutate: mutateAny } = useSWRConfig();
   const [method, setMethod] = React.useState<"google" | "service">(drive.mode ?? "google");
   const [key, setKey] = React.useState("");
   const [client, setClient] = React.useState({ id: "", secret: "" });
@@ -269,8 +153,10 @@ export function SourcesSettings() {
     router.replace(`/settings?${next}`, { scroll: false });
     refresh();
     void reload();
-    void reloadCalendars();
-  }, [search, router, refresh, reload, reloadCalendars]);
+    // The calendar lists on the Calendars page depend on the connection too.
+    void mutateAny("calendar/list");
+    void mutateAny("event-sources/google-calendars");
+  }, [search, router, refresh, reload, mutateAny]);
 
   const saveSecret = async (name: string, body: Record<string, unknown>, done: string, mark: string) => {
     setBusy(mark);
@@ -553,53 +439,9 @@ export function SourcesSettings() {
         </div>
       </Card>
 
-      <Card className="p-6">
-        <SectionTitle
-          title="Google Calendar"
-          hint="Events you add in the platform are put into the calendar you choose here. Change an event and its calendar entry follows; delete it and the entry is removed."
-          action={
-            boot.schools.some((school) => school.calendar_id) && calendarReady ? (
-              <Pill tone="green" icon={<CalendarDays />}>
-                On
-              </Pill>
-            ) : (
-              <Pill tone="outline">Off</Pill>
-            )
-          }
-        />
-        {!drive.mode ? (
-          <Notice className="mt-4">Connect Google above first. The calendar uses the same connection as Drive.</Notice>
-        ) : !drive.calendar ? (
-          <Notice tone="amber" className="mt-4">
-            Calendar access was not given when this Google account was connected. Disconnect it above and connect again, leaving the Calendar boxes ticked on Google&apos;s page.
-          </Notice>
-        ) : drive.mode === "service" ? (
-          <Notice className="mt-4">
-            In Google Calendar, open the calendar&apos;s <B>Settings and sharing</B> and add <span className="font-mono text-[12.5px]">{drive.email}</span> under <B>Share with specific people</B> with <B>Make changes to events</B>. Then copy the <B>Calendar ID</B> from
-            the &ldquo;Integrate calendar&rdquo; section of that page and paste it here.
-          </Notice>
-        ) : calendarList?.error ? (
-          <Notice tone="amber" className="mt-4">
-            The list of calendars could not be read. {calendarList.error} You can still paste a calendar ID below.
-          </Notice>
-        ) : null}
-        <div className="mt-4 grid gap-3 lg:grid-cols-2">
-          {boot.schools.map((school) => (
-            <CalendarRow
-              key={school.id}
-              school={school}
-              stats={status?.calendar.schools.find((item) => item.id === school.id)}
-              calendars={calendarReady ? (calendarList?.calendars ?? []) : []}
-              usable={calendarReady}
-              disabled={!isAdmin}
-              onChanged={() => void reload()}
-            />
-          ))}
-        </div>
-        <p className="mt-3 text-[12.5px] leading-relaxed text-muted">
-          Only events added here are put in the calendar, as all-day entries unless the event has a time such as 18:30–20:00. Choosing another calendar moves the entries to it; choosing none takes them out again. Anyone who can see that calendar sees the events.
-        </p>
-      </Card>
+      <Notice icon={<CalendarDays />} action={<Button size="sm" onClick={() => router.push("/settings?tab=calendars")}>Open Calendars</Button>}>
+        Calendars have their own page now: where events are fetched from, and which Google Calendar the events you add here are put into.
+      </Notice>
 
       <Card className="divide-y divide-line">
         <div className="flex items-center justify-between gap-6 px-6 py-4">

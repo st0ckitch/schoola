@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, Check, Clapperboard, CloudUpload, ExternalLink, FolderSync, ScanEye, Sparkles, Star, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { CalendarDays, CalendarSync, Check, Clapperboard, CloudUpload, ExternalLink, FolderSync, Newspaper, ScanEye, Sparkles, Star, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -215,8 +215,16 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                 {dateRange(event.starts_on, event.ends_on)}
                 {event.starts_on ? ` · ${relativeDay(event.starts_on)}` : ""}
               </Pill>
-              <Pill tone="outline" icon={event.source === "drive" ? <FolderSync /> : event.drive_state === "synced" ? <CloudUpload /> : undefined}>
-                {event.source === "drive" ? "From Drive" : event.drive_state === "synced" ? "Added here · saved to Drive" : "Added here"}
+              <Pill tone="outline" icon={event.source === "drive" ? <FolderSync /> : event.source === "calendar" ? <CalendarSync /> : event.source === "newsletter" ? <Newspaper /> : event.drive_state === "synced" ? <CloudUpload /> : undefined}>
+                {event.source === "drive"
+                  ? "From Drive"
+                  : event.source === "calendar"
+                    ? `From ${event.source_name ?? "a calendar"}`
+                    : event.source === "newsletter"
+                      ? `From ${event.source_name ?? "a newsletter"}`
+                      : event.drive_state === "synced"
+                        ? "Added here · saved to Drive"
+                        : "Added here"}
               </Pill>
             </>
           ) : null
@@ -332,6 +340,21 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                     </a>
                   ) : null}
                 </div>
+              ) : event.source === "calendar" || event.source === "newsletter" ? (
+                <>
+                  <div className="flex items-center justify-between gap-3 rounded-2xl bg-wash px-4 py-3 text-[12.5px] leading-relaxed text-muted">
+                    <span className="min-w-0">
+                      {event.import_source_id && event.source_name ? `Fetched from “${event.source_name}” and kept up to date.` : event.source === "calendar" ? "Fetched from a calendar." : "Read from a newsletter."}{" "}
+                      {event.locked.length ? "What you changed here is kept." : "What you change here is kept; if you delete it, it is not fetched again."}
+                    </span>
+                    {event.external_url ? (
+                      <a href={event.external_url} target="_blank" rel="noreferrer" className="flex shrink-0 items-center gap-1 font-medium text-ink-soft hover:text-ink">
+                        {event.source === "calendar" ? "Open in calendar" : "Open newsletter"} <ExternalLink className="size-3.5" />
+                      </a>
+                    ) : null}
+                  </div>
+                  <DriveCopy event={event} onRetry={retryCopy} />
+                </>
               ) : (
                 <DriveCopy event={event} onRetry={retryCopy} />
               )}
@@ -412,6 +435,7 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
           : event?.drive_folder_id
             ? "Its folder in Google Drive moves to Drive's bin, where it can be restored for 30 days."
             : ""}
+        {event?.import_source_id ? " It will not be fetched again; nothing changes in the calendar or newsletter it came from." : ""}
       </Confirm>
     </>
   );

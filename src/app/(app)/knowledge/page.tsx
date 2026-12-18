@@ -1,6 +1,6 @@
 "use client";
 
-import { FolderSync, Images, Library, Plus, Search, Sparkles, Star, X } from "lucide-react";
+import { CalendarSync, FileUp, FolderSync, Images, Library, Newspaper, Plus, Search, Sparkles, Star, X } from "lucide-react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
 import * as React from "react";
@@ -40,6 +40,27 @@ function AddEventModal({ open, onClose, onCreated }: { open: boolean; onClose: (
   const [form, setForm] = React.useState(empty);
   const [files, setFiles] = React.useState<File[]>([]);
   const [busy, setBusy] = React.useState(false);
+  const refreshLists = useRefresh();
+  const listing = React.useRef<HTMLInputElement>(null);
+  // A newsletter or a picture of a calendar: the brain reads the events out of it.
+  const readFile = async (file: File | undefined) => {
+    if (!file) return;
+    const body = new FormData();
+    body.set("school_id", form.school_id);
+    body.set("file", file);
+    const started = await attempt(() => api<{ job: Job }>("events/read-file", { form: body }));
+    if (!started) return;
+    onClose();
+    await followJob(started.job, {
+      title: `Reading “${file.name}”`,
+      done: (job) => {
+        const result = job.result as { found: number; added: number; updated: number; left_out: number; note?: string };
+        if (!result.found) return result.note ?? "No dated events were found in that file";
+        return `${plural(result.added, "event")} added${result.updated ? `, ${result.updated} updated` : ""}${result.left_out ? `, ${result.left_out} already there or left out` : ""}`;
+      },
+    });
+    void refreshLists("events", "overview", "knowledge/summary");
+  };
   React.useEffect(() => {
     if (!open) return;
     setForm({ ...empty, school_id: current?.id ?? boot.schools[0]?.id ?? "" });
@@ -81,6 +102,18 @@ function AddEventModal({ open, onClose, onCreated }: { open: boolean; onClose: (
       }
     >
       <div className="space-y-4">
+        <div className="flex items-center justify-between gap-4 rounded-2xl bg-wash px-4 py-3">
+          <span className="flex min-w-0 items-start gap-2.5 text-[13px] leading-snug text-ink-soft">
+            <Newspaper className="mt-0.5 size-4 shrink-0" />
+            <span>
+              Have a newsletter or a screenshot of a calendar? The brain reads the dated events out of it and adds them for {boot.schools.find((school) => school.id === form.school_id)?.short_name ?? "the school"}.
+            </span>
+          </span>
+          <input ref={listing} type="file" hidden accept="application/pdf,image/png,image/jpeg,image/webp" aria-label="Read events from a file" onChange={(event) => { void readFile(event.target.files?.[0]); event.target.value = ""; }} />
+          <Button size="sm" icon={<FileUp />} disabled={!boot.providers.claude.set} onClick={() => listing.current?.click()}>
+            Read events from a file
+          </Button>
+        </div>
         <div className="grid gap-4 sm:grid-cols-[170px_minmax(0,1fr)]">
           <Field label="School">
             <Segmented className="w-full" value={form.school_id} onChange={(school_id) => setForm({ ...form, school_id })} options={boot.schools.map((school) => ({ value: school.id, label: school.short_name }))} />
@@ -204,7 +237,7 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
       ) : !events.length ? (
         <Card>
           <EmptyState icon={<Library />} title={query || onlyHighlighted ? "No events match" : when === "past" ? "No past events" : "No events yet"}>
-            {query || onlyHighlighted ? "Try a different search or clear the filter." : "Add your first event and drop in its photos and videos. The brain plans and writes posts from what you add here, and everything is copied to Google Drive once Drive is connected."}
+            {query || onlyHighlighted ? "Try a different search or clear the filter." : "Add your first event and drop in its photos and videos, or let the platform fetch events from the school calendar in Settings → Calendars. The brain plans and writes posts from what is here."}
           </EmptyState>
         </Card>
       ) : (
@@ -236,7 +269,12 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
                       {school === "all" ? <SchoolTag school={schoolById(event.school_id)} /> : null}
                       {event.category ? <Pill className="hidden xl:inline-flex">{event.category}</Pill> : null}
                     </span>
-                    <span className={cn("mt-0.5 block truncate text-[12.5px]", event.purpose ? "text-muted" : "text-faint")}>{event.purpose ?? "No purpose yet. Add one so the brain knows why this matters."}</span>
+                    <span className={cn("mt-0.5 block truncate text-[12.5px]", event.purpose ? "text-muted" : "text-faint")}>
+                      {event.purpose ??
+                        (event.source === "calendar" || event.source === "newsletter"
+                          ? [event.time_text, event.location, event.audience, event.source_name ? `from ${event.source_name}` : event.source === "calendar" ? "from a calendar" : "from a newsletter"].filter(Boolean).join(" · ")
+                          : "No purpose yet. Add one so the brain knows why this matters.")}
+                    </span>
                   </span>
                 </button>
                 <span className="hidden lg:block">

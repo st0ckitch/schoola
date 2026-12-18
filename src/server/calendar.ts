@@ -41,7 +41,7 @@ async function failure(response: Response): Promise<CalendarError> {
   return new CalendarError(`Google Calendar error (${response.status}): ${message}`, response.status);
 }
 
-async function call(path: string, init: RequestInit = {}): Promise<Response> {
+export async function call(path: string, init: RequestInit = {}): Promise<Response> {
   for (let attempt = 0; ; attempt++) {
     const token = await drive.accessToken();
     const response = await fetch(`${API}${path}`, {
@@ -65,12 +65,12 @@ export interface CalendarChoice {
   primary: boolean;
 }
 
-/** Calendars the connected Google account can add events to. */
-export async function listCalendars(): Promise<CalendarChoice[]> {
+/** Calendars the connected Google account can add events to, or (with "reader") can read. */
+export async function listCalendars(access: "writer" | "reader" = "writer"): Promise<CalendarChoice[]> {
   const out: CalendarChoice[] = [];
   let pageToken: string | undefined;
   do {
-    const query = new URLSearchParams({ minAccessRole: "writer", maxResults: "250", ...(pageToken ? { pageToken } : {}) });
+    const query = new URLSearchParams({ minAccessRole: access, maxResults: "250", ...(pageToken ? { pageToken } : {}) });
     const body = (await (await call(`/users/me/calendarList?${query}`)).json()) as { items?: { id: string; summary?: string; summaryOverride?: string; primary?: boolean }[]; nextPageToken?: string };
     for (const item of body.items ?? []) out.push({ id: item.id, name: item.summaryOverride || item.summary || item.id, primary: !!item.primary });
     pageToken = body.nextPageToken;

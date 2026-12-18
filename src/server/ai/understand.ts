@@ -321,3 +321,47 @@ ${corpus}`,
   update("schools", schoolId, { voice_profile: profile, voice_updated_at: now(), updated_at: now() });
   return profile;
 }
+
+// ---- Events listed in a newsletter, a web page or a screenshot ---------------------
+
+const ListedEvents = z.object({
+  issued_on: z.string().nullable().describe("The date of the newsletter or page itself as YYYY-MM-DD, or null when it carries none"),
+  events: z.array(
+    z.object({
+      title: z.string().describe("The event's name as written, without its date"),
+      starts_on: z.string().describe("YYYY-MM-DD"),
+      ends_on: z.string().nullable().describe("YYYY-MM-DD when the entry runs over several days, otherwise null"),
+      time_text: z.string().nullable().describe("Time of day in 24-hour form such as 15:40–17:20, or null when none is given"),
+      location: z.string().nullable().describe("Where it takes place, as written"),
+      audience: z.string().nullable().describe("Who it is for when the listing says so: a year group, parents, the whole school"),
+    }),
+  ),
+});
+export type ListedEvent = z.infer<typeof ListedEvents>["events"][number];
+
+/**
+ * Reads the list of upcoming events out of a newsletter (PDF), a web page (text) or a picture of
+ * a calendar. Returns only what the document itself lists.
+ */
+export async function readListedEvents(input: { school: School; label: string; pdf?: Buffer; image?: { data: Buffer; mime: "image/jpeg" | "image/png" | "image/webp" | "image/gif" }; text?: string }): Promise<{ issued_on: string | null; events: ListedEvent[] }> {
+  const settings = getSettings();
+  const what = input.pdf ? "a newsletter or document" : input.image ? "a picture of a calendar or of a list of events" : "the text of a web page";
+  const instructions = `This is ${what} from ${input.school.name} (${input.school.short_name}): “${input.label}”. The marketing team wants the events it announces put into their events list.
+
+Find the dated list of what is coming up: usually a table or a calendar headed “Upcoming events”, “Dates for your diary”, “Calendar” or similar. Return every entry in it.
+
+Rules:
+- Return only entries from the dated list of what is coming up. Leave out articles about things that already happened, menus, awards, staff lists and contact details.
+- A date written without a year belongs to the school year around the document's own date. If the document carries no date, use the school year around today, ${todayIn(settings.timezone)}.
+- A range such as “9th – 13th Week” runs from its first day to its last day.
+- One entry per row. When the same event is listed on separate days for different groups, keep the entries separate and give the group as the audience.
+- Write times in 24-hour form. Keep names in the language they are written in.
+- Do not add anything that is not in the document. Return an empty list when it has no list of dated events.`;
+  const content = input.pdf ? [pdfBlock(input.pdf), textBlock(instructions)] : input.image ? [imageBlock(input.image.data, input.image.mime), textBlock(instructions)] : [textBlock(`${instructions}\n\nThe page:\n${clip(input.text ?? "", 60_000)}`)];
+  const found = await claudeJSON({ task: input.text ? "extract" : "vision", system: roleFor(settings.workspaceName), schema: ListedEvents, maxTokens: 12_000, effort: "low", messages: [{ role: "user", content }] });
+  const isDate = (value: string | null) => !!value && /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return {
+    issued_on: isDate(found.issued_on) ? found.issued_on : null,
+    events: found.events.filter((event) => event.title.trim() && isDate(event.starts_on)).map((event) => ({ ...event, title: event.title.trim(), ends_on: isDate(event.ends_on) && event.ends_on! > event.starts_on ? event.ends_on : null })),
+  };
+}

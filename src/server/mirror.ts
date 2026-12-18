@@ -77,7 +77,7 @@ async function copyEvent(eventId: string, secondTry = false): Promise<void> {
     const event = find<EventRow>("events", eventId);
     // The event's folder has gone (deleted in Drive, or made under another connection): an event
     // made here simply gets a new one.
-    if (!secondTry && event?.source === "manual" && event.drive_folder_id && error instanceof drive.DriveError && error.reason === "missing") {
+    if (!secondTry && event && event.source !== "drive" && event.drive_folder_id && error instanceof drive.DriveError && error.reason === "missing") {
       update("events", eventId, { drive_folder_id: null, drive_url: null, drive_doc_id: null, drive_synced_at: null });
       for (const item of all<{ id: string }>("SELECT id FROM media WHERE event_id = ? AND source = 'upload'", eventId)) update("media", item.id, { drive_file_id: null, drive_url: null });
       return copyEvent(eventId, true);
@@ -91,11 +91,19 @@ async function copyEventOnce(eventId: string): Promise<void> {
   if (!event) return;
   const school = find<School>("schools", event.school_id);
   if (!school) return;
+  // An event fetched from a calendar or a newsletter gets a folder only once it has files of its own.
+  if (event.source !== "manual" && !event.drive_folder_id) {
+    const files = all<{ id: string }>("SELECT id FROM media WHERE event_id = ? AND source = 'upload' AND removed = 0 AND path IS NOT NULL LIMIT 1", event.id);
+    if (!files.length) {
+      update("events", event.id, { drive_state: null, drive_error: null });
+      return;
+    }
+  }
   const root = await rootFolder(school);
 
   // Events that came from Drive already have their folder there; only uploads are added to it.
   let folderId = event.drive_folder_id;
-  const ours = event.source === "manual";
+  const ours = event.source !== "drive";
   if (!folderId) {
     const folder = await drive.createFolder(root, folderName(event));
     folderId = folder.id;

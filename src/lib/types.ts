@@ -90,7 +90,12 @@ export interface EventItem {
   highlight: boolean;
   priority: number;
   category: string | null;
-  source: "drive" | "manual";
+  /** Where the event came from: added here, a Drive folder, a calendar, or a newsletter. */
+  source: "drive" | "manual" | "calendar" | "newsletter";
+  /** For fetched events: the source they came from, and a link to the original entry. */
+  import_source_id: string | null;
+  external_url: string | null;
+  source_name?: string | null;
   drive_folder_id: string | null;
   drive_url: string | null;
   drive_path: string | null;
@@ -119,6 +124,28 @@ export interface EventItem {
 }
 
 export type DriveState = "pending" | "synced" | "error";
+
+/** A place events are fetched from by themselves. */
+export type EventSourceKind = "ical" | "google" | "page";
+export interface EventSource {
+  id: string;
+  school_id: string;
+  kind: EventSourceKind;
+  name: string;
+  /** Where it reads from, in words safe to show: never a secret address. */
+  origin: string | null;
+  enabled: boolean;
+  options: { skipRoutine?: boolean };
+  last_run_at: string | null;
+  last_status: "ok" | "error" | null;
+  last_error: string | null;
+  stats: { found?: number; added?: number; updated?: number; removed?: number; left_out?: number };
+  /** Events in the workspace that came from this source. */
+  events: number;
+  /** Fetched events that someone deleted by hand, and that are therefore left out. */
+  deleted: number;
+  created_at: string;
+}
 
 export interface ImageAnalysis {
   description: string;

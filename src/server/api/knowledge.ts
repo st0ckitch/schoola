@@ -4,6 +4,7 @@ import { all, find, get, insert, list, remove, update } from "../db";
 import { HttpError, badRequest, notFound, oneOf, requireString, route } from "../http";
 import { mediaForEvent, mediaRow, originalResponse, present, thumbResponse } from "../media";
 import { calendarFor, dropCalendarEntry } from "../calendar";
+import { rememberDeleted } from "../feeds";
 import { mirrorStatus, queueCopy, queueMissingCopies, trashCopy } from "../mirror";
 import { startAnalysis, startExampleReading } from "../pipeline";
 import { getSettings } from "../settings";
@@ -24,7 +25,8 @@ const EVENT_SELECT = `
     (SELECT COUNT(*) FROM media m WHERE m.event_id = e.id AND m.removed = 0 AND m.kind = 'video') AS videos,
     (SELECT COUNT(*) FROM ideas i WHERE i.event_id = e.id AND i.status != 'dismissed') AS ideas,
     (SELECT COUNT(*) FROM posts p WHERE p.event_id = e.id) AS posts,
-    (SELECT m.id FROM media m WHERE m.event_id = e.id AND m.removed = 0 ORDER BY (m.kind = 'image') DESC, m.name LIMIT 1) AS cover_id
+    (SELECT m.id FROM media m WHERE m.event_id = e.id AND m.removed = 0 ORDER BY (m.kind = 'image') DESC, m.name LIMIT 1) AS cover_id,
+    (SELECT s.name FROM event_sources s WHERE s.id = e.import_source_id) AS source_name
   FROM events e`;
 
 function cleanDates(patch: Record<string, unknown>) {
@@ -98,8 +100,9 @@ route("PATCH", "events/:id", async (ctx) => {
   const patch = pick(body, EVENT_FIELDS);
   if ("title" in patch) patch.title = requireString(patch.title, "Event name", 200);
   cleanDates(patch);
-  // Hand-edited fields of a Drive event are locked so the next sync does not overwrite them.
-  if (event.source === "drive") {
+  // Hand-edited fields of an event that came from Drive, a calendar or a newsletter are locked,
+  // so the next fetch does not overwrite them.
+  if (event.source !== "manual") {
     const locked = new Set(event.locked ?? []);
     for (const key of Object.keys(patch)) if (LOCKABLE.includes(key)) locked.add(key);
     patch.locked = [...locked];
@@ -111,7 +114,7 @@ route("PATCH", "events/:id", async (ctx) => {
     logActivity({ user: ctx.user, school_id: event.school_id, type: "event.updated", entity: "event", entity_id: event.id, title: `Updated event “${(patch.title as string) ?? event.title}”`, detail: Object.keys(patch).filter((key) => key !== "locked").join(", ").replace(/_/g, " ") });
   }
   // The Drive copy of an event made here follows its name, date and description.
-  if (event.source === "manual" && Object.keys(patch).some((key) => LOCKABLE.includes(key) || key === "highlight" || key === "archived")) queueCopy(event.id);
+  if (event.source !== "drive" && Object.keys(patch).some((key) => LOCKABLE.includes(key) || key === "highlight" || key === "archived")) queueCopy(event.id);
   return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, event.id)[0];
 });
 
@@ -123,9 +126,11 @@ route("DELETE", "events/:id", (ctx) => {
     dropVariants(media.id);
   }
   remove("events", event.id);
-  // An event made here takes its Drive folder with it (to Drive's bin, where it can be restored);
-  // otherwise the next sync would bring the event straight back. Its calendar entry goes too.
-  if (event.source === "manual" && event.drive_folder_id) void trashCopy(event.drive_folder_id);
+  // A fetched event that someone deletes stays deleted: the next fetch leaves it out.
+  rememberDeleted(event as never);
+  // An event whose folder the platform made takes it along (to Drive's bin, where it can be
+  // restored); otherwise the next sync would bring the event straight back. Its calendar entry goes too.
+  if (event.source !== "drive" && event.drive_folder_id) void trashCopy(event.drive_folder_id);
   void dropCalendarEntry(event as never);
   logActivity({ user: ctx.user, school_id: event.school_id, type: "event.deleted", title: `Deleted event “${event.title}”` });
   return { ok: true };

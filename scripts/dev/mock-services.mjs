@@ -121,17 +121,23 @@ async function handleCalendar(req, res, p) {
   }
   if (p === "/users/me/calendarList" && req.method === "GET") {
     // A service account's own list is empty: calendars shared with it do not appear by themselves.
-    return json(res, 200, { items: usingService(req) ? [] : CALENDARS.filter((calendar) => calendar.accessRole !== "reader") });
+    const readable = new URL(req.url, ORIGIN).searchParams.get("minAccessRole") === "reader";
+    return json(res, 200, { items: usingService(req) ? [] : CALENDARS.filter((calendar) => readable || calendar.accessRole !== "reader") });
   }
-  const match = p.match(/^\/calendars\/([^/]+)\/events(?:\/([^/]+))?$/);
+  const match = p.split("?")[0].match(/^\/calendars\/([^/]+)\/events(?:\/([^/]+))?$/);
   if (!match) return json(res, 404, { error: { code: 404, message: "Not Found" } });
   const calendarId = decodeURIComponent(match[1]);
   const calendar = CALENDARS.find((item) => item.id === calendarId);
   if (!calendar) return json(res, 404, { error: { code: 404, message: "Not Found", errors: [{ reason: "notFound" }] } });
+  const entryId = match[2] ? decodeURIComponent(match[2]) : null;
+  // Reading the events of a calendar works with read access.
+  if (!entryId && req.method === "GET") {
+    if (control.calendardenied) return json(res, 404, { error: { code: 404, message: "Not Found", errors: [{ reason: "notFound" }] } });
+    return json(res, 200, { kind: "calendar#events", summary: calendar.summary, timeZone: "Asia/Tbilisi", items: teamItems(calendarId) });
+  }
   if (control.calendardenied || calendar.accessRole === "reader") {
     return json(res, 403, { error: { code: 403, message: "You need to have writer access to this calendar.", errors: [{ reason: "requiredAccessLevel" }] } });
   }
-  const entryId = match[2] ? decodeURIComponent(match[2]) : null;
   if (!entryId && req.method === "POST") {
     const body = JSON.parse((await readBody(req)).toString("utf8"));
     if (!body.start || !body.end) return json(res, 400, { error: { code: 400, message: "Missing end time." } });
@@ -711,12 +717,132 @@ function answerClaude(body) {
     if (props.heading_font) return JSON.stringify(brandInfo(user));
     if (props.instagram) return JSON.stringify(copy(user));
     if (props.is_post) return JSON.stringify(screenshot(body));
+    if (props.issued_on) return JSON.stringify(listedEvents());
     return "{}";
   }
   if (user.includes('<visual index="N"')) return visuals(user);
   if (user.includes("Write a production brief")) return brief(user);
   if (/style guide|voice profile/.test(user)) return /Georgian|ქართ|[ა-ჰ]/.test(user) ? STYLE : VOICE;
   return chat(body, text);
+}
+
+// ---- Pretend calendars and school web pages ---------------------------------------------
+// Feeds are written relative to today, so the tests keep working whatever the date is.
+
+const today = () => new Date().toISOString().slice(0, 10);
+const compact = (date) => date.replace(/-/g, "");
+const feedControl = { drop: new Set(), rename: new Map(), closed: false, issue: 1 };
+
+/** What Claude "reads" in a newsletter's list of upcoming events. */
+function listedEvents() {
+  const t = today();
+  const issue = feedControl.issue;
+  const events = [
+    { title: "Children's Mental Health Week", starts_on: addDays(t, 3), ends_on: addDays(t, 7), time_text: null, location: null, audience: "Whole School" },
+    { title: "Primary Parent Meetings", starts_on: addDays(t, 3), ends_on: null, time_text: "15:40–17:20", location: "Online", audience: null },
+    { title: "Virtual Open Day", starts_on: addDays(t, 5), ends_on: null, time_text: "13:00–15:00", location: null, audience: "Whole School" },
+    { title: "Lisi Lake Charity Run", starts_on: addDays(t, 6), ends_on: null, time_text: "15:30–16:30", location: "Lisi Lake", audience: null },
+    { title: "Afternoon Tea with the Principal", starts_on: addDays(t, 17), ends_on: null, time_text: "14:15–15:30", location: "Space Cafe", audience: "KS4&5 Y10–13" },
+    { title: "Afternoon Tea with the Principal", starts_on: addDays(t, 19), ends_on: null, time_text: "14:15–15:30", location: "Space Cafe", audience: "KS3 Y7–9" },
+    { title: "Autumn Book Fair", starts_on: addDays(t, -200), ends_on: null, time_text: null, location: "Library", audience: null },
+  ];
+  // The next issue repeats one event with a new time and announces another.
+  if (issue > 1) {
+    events[3].time_text = "16:00–17:00";
+    events.push({ title: "Spring Concert", starts_on: addDays(t, 40), ends_on: null, time_text: "18:00–19:30", location: "Theatre", audience: "Whole School" });
+  }
+  return { issued_on: t, events };
+}
+
+function vevent(lines) {
+  return ["BEGIN:VEVENT", ...lines, "END:VEVENT"].join("\r\n");
+}
+
+function schoolFeed(school) {
+  const t = today();
+  const firstOfMonth = `${t.slice(0, 8)}01`;
+  const year = Number(t.slice(0, 4));
+  const entries = [
+    ["Winter Break", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 3))}`, `DTEND;VALUE=DATE:${compact(addDays(t, 21))}`, `UID:${school}-break@google.com`, "SUMMARY:Winter Break"])],
+    ["Last Day of Term", vevent([`DTSTART;VALUE=DATE:${compact(t)}`, `DTEND;VALUE=DATE:${compact(addDays(t, 1))}`, `UID:${school}-lastday@google.com`, "SUMMARY:Last Day of Term\\, Non-Uniform Day", "DESCRIPTION:School finishes at 12:00.\\nBuses leave at 12:15.", "LOCATION:Whole School"])],
+    ["Father Christmas Visit", vevent([`DTSTART:${compact(addDays(t, 2))}T043000Z`, `DTEND:${compact(addDays(t, 2))}T080000Z`, `UID:${school}-santa@google.com`, "SUMMARY:Father Christmas Visit", "LOCATION:Theatre", "DESCRIPTION:<b>EYFS</b> and Year 1<br>Parents welcome &amp; photos allowed", "BEGIN:VALARM", "ACTION:DISPLAY", "DESCRIPTION:Reminder", "TRIGGER:-PT30M", "END:VALARM"])],
+    ["Staff Briefing", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, -14))}T081500`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, -14))}T083000`, "RRULE:FREQ=WEEKLY", `UID:${school}-briefing@google.com`, "SUMMARY:Staff Briefing"])],
+    ["Whole School Assembly", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(firstOfMonth)}T090000`, `DTEND;TZID=Asia/Tbilisi:${compact(firstOfMonth)}T094500`, "RRULE:FREQ=MONTHLY;COUNT=4", `UID:${school}-assembly@google.com`, "SUMMARY:Whole School Assembly", "LOCATION:Sports Hall 1"])],
+    ["Independence Day of Georgia", vevent([`DTSTART;VALUE=DATE:${year - 5}0526`, `DTEND;VALUE=DATE:${year - 5}0527`, "RRULE:FREQ=YEARLY", `UID:${school}-independence@google.com`, "SUMMARY:Independence Day of Georgia"])],
+    ["Sports Day", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 150))}`, `DTEND;VALUE=DATE:${compact(addDays(t, 151))}`, `UID:${school}-sportsday@google.com`, "SUMMARY:Sports Day"])],
+    ["Christmas Bazaar", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, -10))}`, `UID:${school}-bazaar@google.com`, "SUMMARY:Christmas Bazaar"])],
+    ["Autumn Fair", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, -60))}`, `UID:${school}-autumn@google.com`, "SUMMARY:Autumn Fair"])],
+    ["Cancelled Trip", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 12))}`, `UID:${school}-trip@google.com`, "STATUS:CANCELLED", "SUMMARY:Cancelled Trip"])],
+    ["Open Day", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, 30))}T110000`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, 30))}T140000`, `UID:${school}-openday@google.com`, "SUMMARY:Open Day", "LOCATION:Campus"])],
+  ];
+  const body = entries
+    .filter(([name]) => !feedControl.drop.has(name))
+    .map(([name, text]) => (feedControl.rename.has(name) ? text.replace(`SUMMARY:${name}`, `SUMMARY:${feedControl.rename.get(name)}`) : text));
+  return ["BEGIN:VCALENDAR", "PRODID:-//Stand-in//Calendar//EN", "VERSION:2.0", `X-WR-CALNAME:${school.toUpperCase()} School Calendar`, "X-WR-TIMEZONE:Asia/Tbilisi", ...body, "END:VCALENDAR"].join("\r\n");
+}
+
+/** A team calendar read through its secret address: meetings, shoots, and the platform's own entries. */
+function teamFeed() {
+  const t = today();
+  const own = [...calendarEntries.values()].filter((entry) => entry.status !== "cancelled" && entry.calendarId === "c_marketing0001@group.calendar.google.com");
+  const body = [
+    vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, -21))}T130000`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, -21))}T140000`, "RRULE:FREQ=WEEKLY", "UID:team-weekly@google.com", "SUMMARY:Marketing Weekly"]),
+    vevent([`DTSTART:${compact(addDays(t, 1))}T060000Z`, `DTEND:${compact(addDays(t, 1))}T130000Z`, "UID:team-podcast@google.com", "SUMMARY:Podcast recording", "LOCATION:Studio"]),
+    vevent([`DTSTART:${compact(addDays(t, 4))}T073000Z`, `DTEND:${compact(addDays(t, 4))}T083000Z`, "UID:team-shoot@google.com", "SUMMARY:Video shooting: Christmas greeting"]),
+    ...own.map((entry) => vevent([entry.start.date ? `DTSTART;VALUE=DATE:${compact(entry.start.date)}` : `DTSTART:${compact(entry.start.dateTime.slice(0, 10))}T${entry.start.dateTime.slice(11, 19).replace(/:/g, "")}`, `UID:${entry.id}@google.com`, `SUMMARY:${entry.summary}`])),
+  ];
+  return ["BEGIN:VCALENDAR", "VERSION:2.0", "X-WR-CALNAME:Marketing", "X-WR-TIMEZONE:Asia/Tbilisi", ...body, "END:VCALENDAR"].join("\r\n");
+}
+
+/** The same team calendar as the Google Calendar API returns it. */
+function teamItems(calendarId) {
+  const t = today();
+  const at = (days, time) => ({ dateTime: `${addDays(t, days)}T${time}:00+04:00`, timeZone: "Asia/Tbilisi" });
+  const own = [...calendarEntries.values()].filter((entry) => entry.status !== "cancelled" && entry.calendarId === calendarId);
+  const preset =
+    calendarId === "c_holidays00001@group.calendar.google.com"
+      ? [{ id: "hol-newyear", status: "confirmed", summary: "New Year's Day", start: { date: addDays(t, 14) }, end: { date: addDays(t, 15) } }]
+      : [
+          { id: "api-weekly", status: "confirmed", summary: "Marketing Weekly", start: at(-21, "13:00"), end: at(-21, "14:00"), recurrence: ["RRULE:FREQ=WEEKLY"] },
+          { id: "api-podcast", status: "confirmed", summary: "Podcast recording", location: "Studio", start: at(1, "10:00"), end: at(1, "17:00"), htmlLink: "https://www.google.com/calendar/event?eid=podcast", updated: new Date().toISOString() },
+          { id: "api-shoot", status: "confirmed", summary: "Video shooting: Christmas greeting", description: "Bring the <b>red</b> backdrop", start: at(4, "11:30"), end: at(4, "12:30") },
+          { id: "api-celebration", status: "confirmed", summary: "End of term celebration", start: { date: addDays(t, 6) }, end: { date: addDays(t, 7) } },
+        ];
+  return [...preset.filter((item) => !feedControl.drop.has(item.summary)), ...own];
+}
+
+const TINY_PDF = Buffer.from("%PDF-1.4\n1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj\n2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj\n3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj\ntrailer<</Root 1 0 R>>\n%%EOF\n", "latin1");
+
+function handleSite(req, res, url) {
+  const p = url.pathname;
+  const html = (body) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<!doctype html><html><head><title>School</title><style>body{font:16px sans-serif}</style></head><body><nav><a href="/site/calendar">Calendar</a></nav>${body}</body></html>`);
+  };
+  const ical = p.match(/^\/gcal\/calendar\/ical\/([^/]+)\/(public|private-[^/]+)\/basic\.ics$/);
+  if (ical) {
+    const id = decodeURIComponent(ical[1]);
+    const text = id === "school-bist@group.calendar.google.com" ? schoolFeed("bist") : id === "school-bga@group.calendar.google.com" ? schoolFeed("bga") : id === "c_marketing0001@group.calendar.google.com" && ical[2] !== "public" ? teamFeed() : null;
+    if (!text || (feedControl.closed && ical[2] === "public")) {
+      res.writeHead(404, { "Content-Type": "text/html" });
+      return res.end("<html><body>Not Found</body></html>");
+    }
+    res.writeHead(200, { "Content-Type": "text/calendar; charset=utf-8" });
+    return res.end(text);
+  }
+  if (p === "/site/calendar") return html(`<h1>School Calendar</h1><iframe loading="lazy" style="border:0" src="https://calendar.google.com/calendar/embed?src=school-bist%40group.calendar.google.com&amp;ctz=Asia%2FTbilisi" width="800" height="600"></iframe>`);
+  if (p === "/site/newsletter") {
+    const issues = feedControl.issue > 1 ? ["13.02.2026", "06.02.2026", "16.01.2026"] : ["06.02.2026", "16.01.2026"];
+    return html(`<h1>Newsletters</h1>${issues.map((date) => `<h2>Newsletter ${date}</h2><a href="/site/files/${date}-Newsletter.pdf">Download</a>`).join("")}`);
+  }
+  if (p.startsWith("/site/files/") && p.endsWith(".pdf")) {
+    res.writeHead(200, { "Content-Type": "application/pdf", "Content-Length": TINY_PDF.length });
+    return res.end(TINY_PDF);
+  }
+  if (p === "/site/whats-on") return html(`<h1>What's on</h1><table><tr><td>Mon 9th</td><td>Primary Parent Meetings</td><td>Online</td></tr><tr><td>Thu 12th</td><td>Lisi Lake Charity Run</td><td>Lisi Lake</td></tr></table><p>${feedControl.issue > 1 ? "Updated this week." : "See you there."}</p>`);
+  if (p === "/site/about") return html("<h1>About us</h1><p>A page with no calendar on it, only a few words about the school and its values, long enough to count as text.</p>");
+  res.writeHead(404, { "Content-Type": "text/html" });
+  res.end("<html><body>Not Found</body></html>");
 }
 
 // ---- HTTP ------------------------------------------------------------------------------
@@ -845,6 +971,12 @@ http
       }
       if (url.pathname === "/control") {
         for (const key of Object.keys(control)) if (url.searchParams.has(key)) control[key] = url.searchParams.get(key) === "1";
+        // Changes to the pretend calendars: feeddrop=Name, feedrename=Old|New, feedclosed=1, issue=2, feedreset=1.
+        if (url.searchParams.has("feedreset")) Object.assign(feedControl, { drop: new Set(), rename: new Map(), closed: false, issue: 1 });
+        for (const name of url.searchParams.getAll("feeddrop")) feedControl.drop.add(name);
+        for (const pair of url.searchParams.getAll("feedrename")) feedControl.rename.set(pair.split("|")[0], pair.split("|")[1]);
+        if (url.searchParams.has("feedclosed")) feedControl.closed = url.searchParams.get("feedclosed") === "1";
+        if (url.searchParams.has("issue")) feedControl.issue = Number(url.searchParams.get("issue")) || 1;
         return json(res, 200, {
           ...control,
           written: [...written.values()].filter((node) => !node.trashed).map((node) => ({ id: node.id, name: node.name, parent: node.parent, dir: node.dir, size: node.size })),
@@ -855,6 +987,7 @@ http
         indexDrive();
         return json(res, 200, { nodes: nodes.size });
       }
+      if (url.pathname.startsWith("/site/") || url.pathname.startsWith("/gcal/")) return handleSite(req, res, url);
       if (url.pathname.startsWith("/gdrive/")) return await handleDrive(req, res, url);
       if (url.pathname.startsWith("/gemini/")) return await handleGemini(req, res, url);
       if (url.pathname.startsWith("/v1/")) return await handleClaude(req, res, url);

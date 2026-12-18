@@ -2,6 +2,7 @@
 import "./auth";
 import "./core";
 import "./knowledge";
+import "./feeds";
 import "./brain";
 import "./work";
 import "./history";

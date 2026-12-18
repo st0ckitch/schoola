@@ -66,9 +66,19 @@ There are two ways to connect, both under **Settings → Google Drive**:
 
 Deleting an event made in the platform moves its Drive folder to Drive's bin.
 
-### Google Calendar
+### Events fetched from calendars and newsletters
 
-Events made in the platform can also be put into a Google Calendar, one calendar per school, chosen under **Settings → Google Drive → Google Calendar**. The entry carries the event's name, date, time, location and purpose and a link back to the event. Change the event and its entry follows; delete the event and the entry is removed. Events get an all-day entry unless their time reads like `18:30–20:00`. Events imported from a Drive folder and events without a date are left out.
+Events that already live somewhere else are fetched by the platform itself, per school, under **Settings → Calendars**. Each place is added once:
+
+- **Calendar link.** The address of a web page that shows the calendar (the school website's calendar page is enough: the embedded Google Calendar is found by itself), a Google Calendar's *Secret address in iCal format* (Calendar settings → Integrate calendar; this is the way for a calendar only the team can see), or any public calendar address or Google Calendar ID. No Google connection is needed.
+- **Google Calendar.** A calendar chosen by name from the connected Google account, including ones it can only read.
+- **Newsletter or page.** The page where newsletters are published, one newsletter (PDF), or a page that lists upcoming events. Claude reads the list of upcoming events from the newest newsletter; a new one is read when it appears.
+
+Calendars are read every half hour, newsletter pages every six hours. Entries that repeat every day or week (meetings, clubs) are left out unless asked for. Fields edited in the platform are kept, an event deleted in the platform stays deleted (it can be brought back from the source's menu), and an event that someone has worked on is never removed when the calendar drops it. A newsletter file or a screenshot of a calendar can also be read once by hand: **Knowledge Base → Add event → Read events from a file**.
+
+### Events put into Google Calendar
+
+Events made in the platform can also be put into a Google Calendar, one calendar per school, chosen under **Settings → Calendars**. The entry carries the event's name, date, time, location and purpose and a link back to the event. Change the event and its entry follows; delete the event and the entry is removed. Events get an all-day entry unless their time reads like `18:30–20:00`. Events imported from a Drive folder and events without a date are left out.
 
 It uses the same Google connection as Drive, so enable the **Google Calendar API** in the same Google Cloud project:
 
@@ -112,6 +122,8 @@ src/server/              server code
   drive.ts               Google Drive: reading, writing, sign-in
   mirror.ts, sync.ts     copying events to Drive, and bringing Drive folders in
   calendar.ts            putting events into Google Calendar
+  feeds.ts, ics.ts       fetching events from calendars and newsletters; reading calendar data
+  remote.ts              reading a pasted web address safely
   uploads.ts, reset.ts   uploads in pieces; clearing data with a safety copy
   pipeline.ts            background jobs: generation, planning, analysis
   db.ts, seed.ts         SQLite schema and first-run content
@@ -131,10 +143,12 @@ SCHOLA_ANTHROPIC_BASE_URL=http://127.0.0.1:4010 \
 SCHOLA_GEMINI_BASE_URL=http://127.0.0.1:4010/gemini \
 SCHOLA_DRIVE_API_BASE=http://127.0.0.1:4010/gdrive \
 SCHOLA_GOOGLE_TOKEN_URL=http://127.0.0.1:4010/gtoken \
+SCHOLA_GCAL_PUBLIC_BASE=http://127.0.0.1:4010/gcal \
+SCHOLA_ALLOW_LOCAL_FETCH=1 \
 DATA_DIR=./data-dev npm run dev
 ```
 
-In that mode any text works as an API key, and the Drive folder ids are `mock-drive-root-bga` and `mock-drive-root-bist`. None of this is used in production: without those four variables the app talks to the real services.
+In that mode any text works as an API key, and the Drive folder ids are `mock-drive-root-bga` and `mock-drive-root-bist`. The stand-ins also serve a pretend school calendar (`http://127.0.0.1:4010/site/calendar`) and a newsletter page (`http://127.0.0.1:4010/site/newsletter`) to fetch events from. None of this is used in production: without those variables the app talks to the real services, and refuses to read addresses inside a private network.
 
 ## Security notes
 

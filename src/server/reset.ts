@@ -12,6 +12,7 @@ import { setSecret } from "./settings";
 export const RESET_SCOPES = {
   events: "Events and their photos and videos",
   drive: "The Google connection (Drive and Calendar) and everything imported from Drive",
+  sources: "The calendars and newsletters events are fetched from",
   generated: "Post ideas, generated posts, visuals and briefs",
   history: "The history log, usage figures and brain conversations",
   examples: "Post examples and the learned style guide",
@@ -77,6 +78,8 @@ export async function resetData(scopes: ResetScope[], actor: Pick<User, "id" | "
       run("DELETE FROM media");
       run("DELETE FROM events");
       run("DELETE FROM uploads");
+      // A clean slate also forgets which fetched events were deleted by hand.
+      run("DELETE FROM event_source_skips");
       run("UPDATE posts SET event_id = NULL, media_ids = '[]'");
       run("UPDATE briefs SET event_id = NULL, media_ids = '[]'");
       run("UPDATE ideas SET media_ids = '[]'");
@@ -94,6 +97,13 @@ export async function resetData(scopes: ResetScope[], actor: Pick<User, "id" | "
       run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0, last_sync_at = NULL, last_sync_status = NULL, calendar_id = NULL, calendar_name = NULL");
       // Entries already in Google Calendar stay there; the workspace just lets go of them.
       run("UPDATE events SET calendar_id = NULL, calendar_event_id = NULL, calendar_url = NULL, calendar_state = NULL, calendar_error = NULL");
+    }
+    if (wanted.has("sources")) {
+      removed.sources = count("event_sources");
+      // Events already fetched stay, as ordinary events of the workspace.
+      run("UPDATE events SET import_source_id = NULL, external_id = NULL WHERE import_source_id IS NOT NULL");
+      run("DELETE FROM event_sources");
+      run("DELETE FROM event_source_skips");
     }
     if (wanted.has("generated")) {
       removed.posts = count("posts");

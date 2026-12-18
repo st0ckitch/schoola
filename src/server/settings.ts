@@ -82,14 +82,14 @@ function encryptionKey(): Buffer {
   return cachedKey;
 }
 
-function encrypt(plain: string): string {
+export function encrypt(plain: string): string {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", encryptionKey(), iv);
   const body = Buffer.concat([cipher.update(plain, "utf8"), cipher.final()]);
   return [iv.toString("base64"), cipher.getAuthTag().toString("base64"), body.toString("base64")].join(".");
 }
 
-function decrypt(payload: string): string | null {
+export function decrypt(payload: string): string | null {
   try {
     const [iv, tag, body] = payload.split(".").map((part) => Buffer.from(part, "base64"));
     const decipher = crypto.createDecipheriv("aes-256-gcm", encryptionKey(), iv);

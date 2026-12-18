@@ -348,6 +348,40 @@ const MIGRATIONS: string[] = [
   ALTER TABLE events ADD COLUMN calendar_state TEXT;
   ALTER TABLE events ADD COLUMN calendar_error TEXT;
   `,
+  // 4: where events are fetched from (calendars, newsletters), and what each event came from.
+  `
+  CREATE TABLE event_sources (
+    id TEXT PRIMARY KEY,
+    school_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    name TEXT NOT NULL,
+    origin TEXT,
+    address TEXT,
+    calendar_id TEXT,
+    options TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    last_run_at TEXT,
+    last_status TEXT,
+    last_error TEXT,
+    last_mark TEXT,
+    stats TEXT NOT NULL DEFAULT '{}',
+    created_by TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX event_sources_school ON event_sources(school_id);
+  CREATE TABLE event_source_skips (
+    source_id TEXT NOT NULL,
+    external_id TEXT NOT NULL,
+    title TEXT,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (source_id, external_id)
+  );
+  ALTER TABLE events ADD COLUMN import_source_id TEXT;
+  ALTER TABLE events ADD COLUMN external_id TEXT;
+  ALTER TABLE events ADD COLUMN external_url TEXT;
+  CREATE INDEX events_import ON events(import_source_id, external_id);
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
@@ -369,6 +403,8 @@ const SPEC: Record<string, { json?: string[]; bool?: string[] }> = {
   chat_threads: {},
   chat_messages: {},
   uploads: {},
+  event_sources: { json: ["options", "stats"], bool: ["enabled"] },
+  event_source_skips: {},
 };
 
 function migrate(d: DB) {

@@ -112,12 +112,22 @@ export function schoolKnowledge(schoolId: string): string {
     }
   }
 
-  const events = list<EventItem>(
+  // What is coming up matters most, so it is never crowded out by a long list of past events
+  // (calendars that are fetched can hold a great many): the next events first, then the recent ones.
+  const upcoming = list<EventItem>(
     "events",
-    "SELECT * FROM events WHERE school_id = ? AND archived = 0 AND (starts_on IS NULL OR starts_on >= ?) ORDER BY COALESCE(starts_on, '9999'), id LIMIT 80",
+    "SELECT * FROM events WHERE school_id = ? AND archived = 0 AND (starts_on IS NULL OR COALESCE(ends_on, starts_on) >= ?) ORDER BY COALESCE(starts_on, '9999'), id LIMIT 90",
     schoolId,
-    addDays(today, -120),
+    today,
   );
+  const recent = list<EventItem>(
+    "events",
+    "SELECT * FROM events WHERE school_id = ? AND archived = 0 AND COALESCE(ends_on, starts_on) < ? AND starts_on >= ? ORDER BY starts_on DESC, id LIMIT 30",
+    schoolId,
+    today,
+    addDays(today, -120),
+  ).reverse();
+  const events = [...recent, ...upcoming];
   text += `\n## Events calendar\n`;
   if (!events.length) text += "No events are on file yet.\n";
   for (const event of events) text += eventLine(event, mediaCounts(event.id));
