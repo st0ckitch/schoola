@@ -1,0 +1,196 @@
+@import "tailwindcss";
+
+@theme {
+  --font-sans: var(--font-geist-sans), "Noto Sans Georgian", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--font-geist-mono), ui-monospace, "SF Mono", monospace;
+
+  /* Surfaces: an off-white desk with pure white sheets on it. */
+  --color-canvas: #f4f4f1;
+  --color-surface: #ffffff;
+  --color-wash: #fafaf8;
+  --color-line: #ecece8;
+  --color-line-strong: #dcdcd6;
+
+  /* Ink */
+  --color-ink: #0d0d0f;
+  --color-ink-soft: #3d3d42;
+  --color-muted: #75757b;
+  --color-faint: #a5a5ab;
+
+  /* Two accents carried over from the reference: lime for action, violet for the AI. */
+  --color-lime: #c7f25c;
+  --color-lime-deep: #b6e53d;
+  --color-lime-wash: #f1fbd6;
+  --color-lime-ink: #3a5200;
+  --color-violet: #8257f5;
+  --color-violet-wash: #f3eeff;
+  --color-violet-ink: #5a2fd6;
+
+  /* Status tints */
+  --color-amber-wash: #fff3d4;
+  --color-amber-ink: #8a5600;
+  --color-rose-wash: #ffeaed;
+  --color-rose-ink: #b3243a;
+  --color-sky-wash: #e6f2ff;
+  --color-sky-ink: #0a5cad;
+  --color-green-wash: #e3f7ea;
+  --color-green-ink: #11703a;
+
+  --shadow-soft: 0 1px 2px rgb(13 13 15 / 0.04), 0 10px 28px -16px rgb(13 13 15 / 0.12);
+  --shadow-pop: 0 2px 8px rgb(13 13 15 / 0.06), 0 28px 64px -24px rgb(13 13 15 / 0.28);
+
+  --animate-rise: rise 0.28s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-fade: fade 0.2s ease-out both;
+  --animate-sheet: sheet 0.32s cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  --animate-shimmer: shimmer 1.6s linear infinite;
+  --animate-aurora: aurora 6s ease-in-out infinite;
+
+  @keyframes rise {
+    from { opacity: 0; transform: translateY(8px) scale(0.985); }
+    to { opacity: 1; transform: translateY(0) scale(1); }
+  }
+  @keyframes fade {
+    from { opacity: 0; }
+    to { opacity: 1; }
+  }
+  @keyframes sheet {
+    from { opacity: 0; transform: translateX(28px); }
+    to { opacity: 1; transform: translateX(0); }
+  }
+  @keyframes shimmer {
+    from { background-position: 200% 0; }
+    to { background-position: -200% 0; }
+  }
+  @keyframes aurora {
+    0%, 100% { background-position: 0% 50%; }
+    50% { background-position: 100% 50%; }
+  }
+}
+
+@layer base {
+  html {
+    color-scheme: light;
+  }
+  body {
+    background: var(--color-canvas);
+    color: var(--color-ink);
+    font-family: var(--font-sans);
+    font-size: 14px;
+    line-height: 1.5;
+    -webkit-font-smoothing: antialiased;
+    text-rendering: optimizeLegibility;
+  }
+  ::selection {
+    background: var(--color-lime);
+    color: var(--color-ink);
+  }
+  button,
+  [role="button"],
+  summary,
+  label[for],
+  select {
+    cursor: pointer;
+  }
+  button:disabled {
+    cursor: not-allowed;
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+    border-radius: 8px;
+  }
+  input:focus-visible,
+  textarea:focus-visible,
+  select:focus-visible {
+    outline: none;
+  }
+  * {
+    scrollbar-width: thin;
+    scrollbar-color: #d9d9d3 transparent;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *,
+    *::before,
+    *::after {
+      animation-duration: 0.01ms !important;
+      transition-duration: 0.01ms !important;
+    }
+  }
+}
+
+@layer components {
+  /* The shimmer used for skeletons. */
+  .skeleton {
+    background: linear-gradient(90deg, #f1f1ee 25%, #fafaf8 37%, #f1f1ee 63%);
+    background-size: 400% 100%;
+    animation: var(--animate-shimmer);
+  }
+  /* The moving wash shown while the AI is working. */
+  .aurora {
+    background: linear-gradient(115deg, #f3eeff 0%, #f1fbd6 35%, #ffffff 55%, #f3eeff 80%, #f1fbd6 100%);
+    background-size: 300% 300%;
+    animation: var(--animate-aurora);
+  }
+  .field {
+    width: 100%;
+    border-radius: 14px;
+    border: 1px solid var(--color-line);
+    background: var(--color-surface);
+    padding: 9px 13px;
+    font-size: 14px;
+    color: var(--color-ink);
+    transition: border-color 0.15s, box-shadow 0.15s;
+  }
+  .field::placeholder {
+    color: var(--color-faint);
+  }
+  .field:hover {
+    border-color: var(--color-line-strong);
+  }
+  .field:focus {
+    border-color: var(--color-ink);
+    box-shadow: 0 0 0 4px rgb(13 13 15 / 0.06);
+  }
+  .field:disabled {
+    background: var(--color-wash);
+    color: var(--color-muted);
+  }
+
+  /* Long-form text produced by the AI: briefs, chat answers, summaries. */
+  .prose-doc {
+    color: var(--color-ink-soft);
+    font-size: 14.5px;
+    line-height: 1.65;
+  }
+  .prose-doc > :first-child { margin-top: 0; }
+  .prose-doc > :last-child { margin-bottom: 0; }
+  .prose-doc h1 { font-size: 26px; line-height: 1.2; font-weight: 550; letter-spacing: -0.02em; color: var(--color-ink); margin: 0 0 18px; }
+  .prose-doc h2 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; color: var(--color-ink); margin: 30px 0 10px; }
+  .prose-doc h3 { font-size: 15px; font-weight: 600; color: var(--color-ink); margin: 22px 0 8px; }
+  .prose-doc p { margin: 0 0 12px; }
+  .prose-doc ul, .prose-doc ol { margin: 0 0 12px; padding-left: 20px; }
+  .prose-doc ul { list-style: disc; }
+  .prose-doc ol { list-style: decimal; }
+  .prose-doc li { margin: 4px 0; }
+  .prose-doc li::marker { color: var(--color-faint); }
+  .prose-doc strong { color: var(--color-ink); font-weight: 600; }
+  .prose-doc a { color: var(--color-violet-ink); text-decoration: underline; text-underline-offset: 3px; }
+  .prose-doc blockquote { margin: 0 0 12px; padding: 10px 16px; border-left: 3px solid var(--color-lime-deep); background: var(--color-wash); border-radius: 0 12px 12px 0; }
+  .prose-doc blockquote p:last-child { margin-bottom: 0; }
+  .prose-doc code { font-family: var(--font-mono); font-size: 0.9em; background: var(--color-wash); border: 1px solid var(--color-line); border-radius: 6px; padding: 1px 5px; }
+  .prose-doc hr { border: 0; border-top: 1px solid var(--color-line); margin: 22px 0; }
+  .prose-doc table { width: 100%; border-collapse: separate; border-spacing: 0; margin: 0 0 16px; font-size: 13.5px; border: 1px solid var(--color-line); border-radius: 14px; overflow: hidden; }
+  .prose-doc th { text-align: left; font-weight: 550; color: var(--color-muted); background: var(--color-wash); padding: 9px 12px; border-bottom: 1px solid var(--color-line); white-space: nowrap; }
+  .prose-doc td { padding: 9px 12px; border-bottom: 1px solid var(--color-line); vertical-align: top; }
+  .prose-doc tr:last-child td { border-bottom: 0; }
+  .prose-doc thead:has(th:empty) { display: none; }
+  .prose-doc.compact { font-size: 13.5px; line-height: 1.55; }
+  .prose-doc.compact h1 { font-size: 18px; margin-bottom: 10px; }
+  .prose-doc.compact h2 { font-size: 15px; margin: 16px 0 6px; }
+}
+
+@media print {
+  body { background: #fff; }
+  .no-print { display: none !important; }
+  .print-sheet { border: 0 !important; box-shadow: none !important; padding: 0 !important; overflow: visible !important; height: auto !important; }
+}

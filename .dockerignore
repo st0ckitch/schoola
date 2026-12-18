@@ -1,0 +1,8 @@
+node_modules
+.next
+.git
+data
+public/brand-fonts
+scripts/dev/fixtures
+*.log
+.env*

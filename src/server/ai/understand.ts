@@ -1,0 +1,250 @@
+// Tasks that turn raw material (folders, photos, videos, brandbooks, old posts) into knowledge.
+import fs from "node:fs";
+import { z } from "zod";
+import type { Asset, ImageAnalysis, ReferencePost, School, VideoAnalysis } from "@/lib/types";
+import { PLATFORM_LABEL } from "@/lib/constants";
+import { find, list, update } from "../db";
+import { imageBuffer, materialize, mediaRow } from "../media";
+import { uploadPath } from "../paths";
+import { getSettings } from "../settings";
+import { clip, now, todayIn } from "../util";
+import { claudeJSON, claudeText, imageBlock, pdfBlock, textBlock } from "./anthropic";
+import { roleFor } from "./context";
+import { AIError } from "./errors";
+import { geminiDelete, geminiJSON, geminiModels, geminiUpload } from "./gemini";
+
+// ---- Events from Drive folders --------------------------------------------
+
+const EventInfo = z.object({
+  title: z.string().describe("Clean event name without dates or folder clutter"),
+  starts_on: z.string().nullable().describe("YYYY-MM-DD, or null when unknown"),
+  ends_on: z.string().nullable().describe("YYYY-MM-DD for multi-day events, otherwise null"),
+  time_text: z.string().nullable().describe("Time of day as written, e.g. 18:00–20:00"),
+  location: z.string().nullable(),
+  category: z.string().nullable().describe("One or two words: Concert, Sports, Open day, Trip, Academic, Ceremony, Community…"),
+  purpose: z.string().nullable().describe("One or two sentences: why the school holds this event"),
+  description: z.string().nullable().describe("What happens at the event, 2–5 sentences, only from the notes provided"),
+  audience: z.string().nullable(),
+  key_messages: z.string().nullable(),
+  suggest_highlight: z.boolean().describe("Whether this looks like an event worth a social media campaign"),
+  suggest_reason: z.string().describe("One sentence explaining the highlight suggestion"),
+});
+export type EventInfo = z.infer<typeof EventInfo>;
+
+export async function extractEventInfo(input: {
+  school: School;
+  folderName: string;
+  folderPath: string;
+  notes: string;
+  fileNames: string[];
+  photos: number;
+  videos: number;
+}): Promise<EventInfo> {
+  const settings = getSettings();
+  return claudeJSON({
+    task: "extract",
+    system: roleFor(settings.workspaceName),
+    schema: EventInfo,
+    maxTokens: 6000,
+    effort: "low",
+    messages: [
+      {
+        role: "user",
+        content: `A new event folder appeared in the ${input.school.name} (${input.school.short_name}) Google Drive. Read what is there and fill in the event record.
+
+Today is ${todayIn(settings.timezone)}.
+Folder name: ${input.folderName}
+Folder path: ${input.folderPath}
+Files: ${input.photos} photos, ${input.videos} videos${input.fileNames.length ? `\nSome file names: ${input.fileNames.slice(0, 25).join(", ")}` : ""}
+
+Notes found in the folder:
+${input.notes.trim() ? clip(input.notes, 9000) : "(no description document in the folder)"}
+
+Use only what the folder name and notes tell you. Leave a field null rather than guess. A date written without a year belongs to the school year around today's date.`,
+      },
+    ],
+  });
+}
+
+// ---- Photos ----------------------------------------------------------------
+
+const ImageInfo = z.object({
+  description: z.string().describe("Two sentences: what is in the photo and what is happening"),
+  subjects: z.array(z.string()).describe("Short tags: who and what is visible"),
+  mood: z.string(),
+  quality: z.number().describe("1 to 5: sharpness, light, composition, usability on social media"),
+  best_for: z.array(z.string()).describe("Where it would work: cover, carousel slide, story, background for text, not recommended"),
+  focal_x: z.number().describe("Horizontal position of the main subject, 0 (left) to 100 (right)"),
+  focal_y: z.number().describe("Vertical position of the main subject, 0 (top) to 100 (bottom)"),
+  identifiable_children: z.boolean().describe("True when a pupil's face is clearly recognisable and prominent"),
+  notes: z.string().describe("Anything the team should know: clutter, closed eyes, text in frame, cropping advice. Empty string if nothing"),
+});
+
+export async function analyzeImage(mediaId: string): Promise<ImageAnalysis> {
+  const row = mediaRow(mediaId);
+  if (!row) throw new Error("Media not found");
+  const buffer = await imageBuffer(row, 1280);
+  if (!buffer) throw new Error(`Could not load "${row.name}" for analysis`);
+  const settings = getSettings();
+  const result = await claudeJSON({
+    task: "vision",
+    system: roleFor(settings.workspaceName),
+    schema: ImageInfo,
+    maxTokens: 4000,
+    effort: "low",
+    messages: [
+      {
+        role: "user",
+        content: [
+          imageBlock(buffer),
+          textBlock(`This photo ("${row.name}") is from a school event. Describe it for the marketing team's media library so they can find and choose photos without opening them. Describe people by role and activity, never by guessing who they are.`),
+        ],
+      },
+    ],
+  });
+  const analysis: ImageAnalysis = {
+    ...result,
+    quality: Math.max(1, Math.min(5, Math.round(result.quality))),
+    focal_x: Math.max(0, Math.min(100, result.focal_x)),
+    focal_y: Math.max(0, Math.min(100, result.focal_y)),
+  };
+  update("media", mediaId, { analysis: analysis.description, analysis_meta: analysis, analyzed_at: now() });
+  return analysis;
+}
+
+// ---- Videos ----------------------------------------------------------------
+
+const VideoInfo = z.object({
+  summary: z.string().describe("Three or four sentences: what the footage shows"),
+  orientation: z.string().describe("vertical, horizontal or square"),
+  scenes: z
+    .array(
+      z.object({
+        start: z.string().describe("m:ss"),
+        end: z.string().describe("m:ss"),
+        description: z.string(),
+        shot: z.string().describe("wide, medium, close-up, detail, moving, drone…"),
+        quality: z.number().describe("1 to 5"),
+        good_for: z.string().describe("hook, b-roll, emotional peak, ending, skip…"),
+      }),
+    )
+    .describe("The footage broken into its distinct shots or moments, in order"),
+  best_moments: z.array(z.object({ start: z.string(), end: z.string(), why: z.string() })).describe("The three to six strongest moments for a short social video"),
+  speech: z.string().describe("Summary of anything said on camera. Empty string if there is no speech"),
+  quotes: z.array(z.object({ time: z.string(), text: z.string(), speaker: z.string() })).describe("Short usable soundbites, verbatim"),
+  audio_notes: z.string().describe("Music, crowd noise, wind, whether the original sound is usable"),
+  issues: z.array(z.string()).describe("Shaky parts, bad light, focus problems, anything to avoid"),
+  suggested_uses: z.array(z.string()),
+});
+
+const MAX_VIDEO_BYTES = 2 * 1024 * 1024 * 1024;
+
+export async function analyzeVideo(mediaId: string): Promise<VideoAnalysis> {
+  const row = mediaRow(mediaId);
+  if (!row) throw new Error("Media not found");
+  if (row.size && row.size > MAX_VIDEO_BYTES) {
+    throw new AIError(`"${row.name}" is larger than 2 GB, which is more than Gemini can take. Export a smaller proxy file to analyse it.`, "gemini");
+  }
+  const settings = getSettings();
+  const { file, release } = await materialize(row);
+  let uploaded: { uri: string; name: string; mimeType: string } | null = null;
+  try {
+    uploaded = await geminiUpload(file, row.mime, row.name);
+    const result = await geminiJSON({
+      task: "video",
+      model: geminiModels().video,
+      schema: VideoInfo,
+      maxTokens: 12000,
+      thinking: "low",
+      system: `You review raw event footage for the marketing team of ${settings.workspaceName}, which serves two schools in Tbilisi. Your notes go straight into a brief for the video editor, so timecodes must be accurate and descriptions concrete. Describe people by role and activity; never guess identities.`,
+      input: [
+        { type: "video", uri: uploaded.uri, mime_type: uploaded.mimeType },
+        { type: "text", text: `Watch this clip ("${row.name}") from start to finish, including the sound, and log it for the editor.` },
+      ],
+    });
+    const analysis: VideoAnalysis = {
+      ...result,
+      scenes: result.scenes.map((scene) => ({ ...scene, quality: Math.max(1, Math.min(5, Math.round(scene.quality))) })),
+    };
+    update("media", mediaId, { analysis: analysis.summary, analysis_meta: analysis, analyzed_at: now() });
+    return analysis;
+  } finally {
+    release();
+    if (uploaded) void geminiDelete(uploaded.name);
+  }
+}
+
+// ---- Brandbooks ------------------------------------------------------------
+
+const hex = z.string().nullable().describe("Hex colour such as #0A2540, or null when the brandbook does not say");
+const BrandInfo = z.object({
+  summary: z
+    .string()
+    .describe("Working summary of the guidelines in markdown, at most 350 words: logo usage and clear space, colour palette with hex codes and roles, typography, photography and imagery style, layout principles, tone of voice, explicit do's and don'ts"),
+  colors: z.object({ primary: hex, secondary: hex, accent: hex, background: hex, text: hex }),
+  heading_font: z.string().nullable().describe("Typeface named for headings"),
+  body_font: z.string().nullable().describe("Typeface named for body text"),
+  tagline: z.string().nullable(),
+});
+export type BrandInfo = z.infer<typeof BrandInfo>;
+
+export async function extractBrand(asset: Asset & { path: string }, school: School): Promise<BrandInfo> {
+  const abs = uploadPath(asset.path);
+  const size = fs.statSync(abs).size;
+  if (size > 30 * 1024 * 1024) {
+    throw new AIError("This PDF is larger than 30 MB, which is more than Claude can read in one go. Compress it or export a lighter version.", "claude");
+  }
+  const settings = getSettings();
+  return claudeJSON({
+    task: "extract",
+    system: roleFor(settings.workspaceName),
+    schema: BrandInfo,
+    maxTokens: 12000,
+    effort: "medium",
+    messages: [
+      {
+        role: "user",
+        content: [
+          pdfBlock(await fs.promises.readFile(abs)),
+          textBlock(`This is the brandbook of ${school.name} (${school.short_name}). Read all of it, including the visuals, and extract the brand kit our designers and copywriters will work from. Report only what the document states or clearly shows.`),
+        ],
+      },
+    ],
+  });
+}
+
+// ---- Voice from real posts -------------------------------------------------
+
+export async function learnVoice(schoolId: string): Promise<string> {
+  const school = find<School>("schools", schoolId);
+  if (!school) throw new Error("School not found");
+  const posts = list<ReferencePost>(
+    "reference_posts",
+    "SELECT * FROM reference_posts WHERE school_id = ? ORDER BY pinned DESC, COALESCE(posted_at, created_at) DESC LIMIT 40",
+    schoolId,
+  );
+  if (posts.length < 3) throw new AIError("Add at least three real posts first, so there is enough to learn the style from.", "claude");
+  const settings = getSettings();
+  const corpus = posts
+    .map((post, index) => `--- Post ${index + 1} (${PLATFORM_LABEL[post.platform] ?? post.platform}${post.posted_at ? `, ${post.posted_at.slice(0, 10)}` : ""}) ---\n${clip(post.caption, 2200)}`)
+    .join("\n\n");
+  const { text } = await claudeText({
+    task: "extract",
+    system: roleFor(settings.workspaceName),
+    maxTokens: 6000,
+    effort: "medium",
+    messages: [
+      {
+        role: "user",
+        content: `Below are ${posts.length} real posts published by ${school.name} (${school.short_name}). Study how they are written and produce a voice profile a copywriter could follow to write new posts that sound the same.
+
+Cover, in short labelled lines: overall personality, how posts open, sentence and paragraph length, typical structure, vocabulary and phrases that recur, emoji habits, hashtag habits (which, how many, where), calls to action, language mix (English, Georgian, other) and how the platforms differ. End with three things this account never does. Stay under 280 words and describe only what the posts actually show.
+
+${corpus}`,
+      },
+    ],
+  });
+  const profile = text.trim();
+  update("schools", schoolId, { voice_profile: profile, updated_at: now() });
+  return profile;
+}

@@ -1,0 +1,178 @@
+"use client";
+
+import { Sparkles } from "lucide-react";
+import Link from "next/link";
+import * as React from "react";
+import useSWR from "swr";
+import type { Asset, EventItem, MediaType, Platform, Post } from "@/lib/types";
+import type { VisualFonts } from "@/lib/visual-doc";
+import { api, attempt } from "@/lib/client";
+import { FormatChoice, PlatformToggles } from "./idea-sheet";
+import { MediaPicker } from "./media";
+import { useApp } from "./providers";
+import { Button, Field, Input, Modal, Notice, Segmented, Select, Textarea } from "./ui";
+
+/** Fonts a school's visuals need: its two brand typefaces plus any uploaded font files. */
+export function useVisualFonts(schoolId: string | null | undefined): VisualFonts {
+  const { schoolById } = useApp();
+  const school = schoolById(schoolId);
+  const { data: uploaded } = useSWR<Asset[]>(schoolId ? `assets?school=${schoolId}&kind=font` : null);
+  return React.useMemo(
+    () => ({
+      families: school ? [...new Set([school.fonts.heading, school.fonts.body])] : [],
+      custom: (uploaded ?? []).map((font) => ({ family: font.label || font.name.replace(/\.[^.]+$/, ""), url: font.url })),
+    }),
+    [school, uploaded],
+  );
+}
+
+export function languageOptions(languages: string[] | undefined): string[] {
+  const list = languages?.length ? languages : ["English"];
+  return list.length > 1 ? [...list, `${list[0]} + ${list[1]} (bilingual)`] : list;
+}
+
+interface Props {
+  open: boolean;
+  eventId?: string | null;
+  onClose: () => void;
+  onCreated: (post: Post) => void;
+}
+
+export function Composer({ open, eventId, onClose, onCreated }: Props) {
+  const { boot, current } = useApp();
+  const defaults = React.useMemo(
+    () => ({
+      school_id: current?.id ?? boot.schools[0]?.id ?? "",
+      event_id: "",
+      title: "",
+      media_type: "video" as MediaType,
+      mode: "full" as "full" | "copy",
+      platforms: boot.settings.planner.defaultPlatforms as Platform[],
+      language: "",
+      direction: "",
+      media_ids: [] as string[],
+      scheduled_on: "",
+      scheduled_time: "",
+    }),
+    [current, boot],
+  );
+  const [form, setForm] = React.useState(defaults);
+  const [busy, setBusy] = React.useState(false);
+  const { data: preset } = useSWR<{ event: EventItem }>(open && eventId ? `events/${eventId}` : null);
+  const { data: events } = useSWR<EventItem[]>(open && form.school_id ? `events?school=${form.school_id}&when=all` : null);
+
+  React.useEffect(() => {
+    if (open) setForm(defaults);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open]);
+  React.useEffect(() => {
+    if (open && preset?.event) setForm((value) => ({ ...value, school_id: preset.event.school_id, event_id: preset.event.id }));
+  }, [open, preset]);
+
+  const school = boot.schools.find((item) => item.id === form.school_id);
+  const languages = languageOptions(school?.languages);
+  const copyEngine = boot.settings.models.copyProvider;
+  const copyReady = copyEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
+  const visualReady = boot.settings.models.visualEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
+  const blocked = !copyReady || (form.mode === "full" && !visualReady);
+
+  const submit = async () => {
+    setBusy(true);
+    const post = await attempt(() =>
+      api<Post>("posts", {
+        body: { ...form, event_id: form.event_id || null, language: form.language || languages[0], scheduled_on: form.scheduled_on || null, scheduled_time: form.scheduled_time || null },
+      }),
+    );
+    setBusy(false);
+    if (post) onCreated(post);
+  };
+
+  return (
+    <Modal
+      open={open}
+      onOpenChange={(value) => !value && onClose()}
+      title="New post"
+      description={`Copy is written by ${copyEngine === "gemini" ? "Gemini" : "Claude"}, the visual is designed by ${boot.settings.models.visualEngine === "gemini" ? "Gemini" : "Claude"}. Both work from the knowledge base and your playbooks.`}
+      size="lg"
+      footer={
+        <>
+          <Button variant="ghost" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button variant="accent" icon={<Sparkles />} loading={busy} disabled={!form.school_id || blocked} onClick={submit}>
+            Generate
+          </Button>
+        </>
+      }
+    >
+      <div className="space-y-5">
+        {blocked ? (
+          <Notice tone="amber" action={<Link href="/settings?tab=models"><Button size="sm">Open settings</Button></Link>}>
+            {!copyReady ? `${copyEngine === "gemini" ? "Gemini" : "Claude"} writes the copy and is not connected yet.` : "The visual engine is not connected yet. Switch to copy only, or connect it."}
+          </Notice>
+        ) : null}
+        <div className="grid gap-4 sm:grid-cols-[170px_minmax(0,1fr)]">
+          <Field label="School">
+            <Segmented className="w-full" value={form.school_id} onChange={(school_id) => setForm({ ...form, school_id, event_id: "", media_ids: [], language: "" })} options={boot.schools.map((item) => ({ value: item.id, label: item.short_name }))} />
+          </Field>
+          <Field label="Event">
+            <Select value={form.event_id} onChange={(event) => setForm({ ...form, event_id: event.target.value, media_ids: [] })}>
+              <option value="">Not tied to an event</option>
+              {events?.map((event) => (
+                <option key={event.id} value={event.id}>
+                  {event.title}
+                  {event.starts_on ? ` · ${event.starts_on}` : ""}
+                </option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Media type">
+          <FormatChoice value={form.media_type} onChange={(media_type) => setForm({ ...form, media_type })} />
+        </Field>
+        <div className="grid gap-4 sm:grid-cols-2">
+          <Field label="Generate">
+            <Segmented
+              className="w-full"
+              value={form.mode}
+              onChange={(mode) => setForm({ ...form, mode })}
+              options={[
+                { value: "full", label: form.media_type === "video" ? "Copy + cover" : "Copy + visual" },
+                { value: "copy", label: "Copy only" },
+              ]}
+            />
+          </Field>
+          <Field label="Language">
+            <Select value={form.language || languages[0]} onChange={(event) => setForm({ ...form, language: event.target.value })}>
+              {languages.map((language) => (
+                <option key={language}>{language}</option>
+              ))}
+            </Select>
+          </Field>
+        </div>
+        <Field label="Platforms" hint="A separate caption is written for each">
+          <PlatformToggles value={form.platforms} onChange={(platforms) => setForm({ ...form, platforms })} />
+        </Field>
+        <Field label="Direction" hint="optional">
+          <Textarea rows={3} value={form.direction} onChange={(event) => setForm({ ...form, direction: event.target.value })} placeholder="What should this post do? Anything it must mention, the angle you want, who it is for." />
+        </Field>
+        {form.event_id ? (
+          <Field label="Media to use" hint="optional">
+            <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} />
+          </Field>
+        ) : null}
+        <div className="grid gap-4 sm:grid-cols-3">
+          <Field label="Working title" hint="optional" className="sm:col-span-1">
+            <Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="The brain names it" />
+          </Field>
+          <Field label="Publish date" hint="optional">
+            <Input type="date" value={form.scheduled_on} onChange={(event) => setForm({ ...form, scheduled_on: event.target.value })} />
+          </Field>
+          <Field label="Time" hint="optional">
+            <Input type="time" value={form.scheduled_time} onChange={(event) => setForm({ ...form, scheduled_time: event.target.value })} />
+          </Field>
+        </div>
+      </div>
+    </Modal>
+  );
+}

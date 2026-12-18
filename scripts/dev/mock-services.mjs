@@ -1,0 +1,642 @@
+// Stand-ins for the Claude API, the Gemini API and Google Drive, for local development and
+// automated tests. They return plausible canned output so every flow can be exercised without
+// API keys. This is NOT used in production: the app talks to the real services unless the
+// SCHOLA_*_BASE_URL variables point here.
+// Usage: node scripts/dev/mock-services.mjs [fixturesDir]
+import crypto from "node:crypto";
+import fs from "node:fs";
+import http from "node:http";
+import path from "node:path";
+import sharp from "sharp";
+
+const PORT = Number(process.env.MOCK_PORT || 4010);
+const FIXTURES = path.resolve(process.argv[2] || "scripts/dev/fixtures");
+const CHUNK_DELAY = Number(process.env.MOCK_DELAY_MS ?? 14);
+const LATENCY = Number(process.env.MOCK_LATENCY_MS ?? 700);
+const ORIGIN = `http://127.0.0.1:${PORT}`;
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const hash = (text) => crypto.createHash("sha1").update(text).digest("hex");
+const pickBy = (seed, list) => list[parseInt(hash(seed).slice(0, 6), 16) % list.length];
+const addDays = (date, n) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + n);
+  return d.toISOString().slice(0, 10);
+};
+
+// ---- Pretend Drive -------------------------------------------------------------------
+
+const nodes = new Map();
+const ROOTS = { BGA: "mock-drive-root-bga", BIST: "mock-drive-root-bist" };
+const MIME = { ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png", ".mp4": "video/mp4", ".mov": "video/quicktime", ".txt": "text/plain", ".gdoc": "application/vnd.google-apps.document" };
+
+function indexDrive() {
+  nodes.clear();
+  const walk = (abs, id, name, parent) => {
+    const stat = fs.statSync(abs);
+    const ext = path.extname(name).toLowerCase();
+    const node = { id, name: ext === ".gdoc" ? name.slice(0, -5) : name, abs, parent, dir: stat.isDirectory(), size: stat.size, mime: stat.isDirectory() ? "application/vnd.google-apps.folder" : MIME[ext] ?? "application/octet-stream", modified: stat.mtime.toISOString() };
+    nodes.set(id, node);
+    if (!node.dir) return;
+    for (const child of fs.readdirSync(abs).sort()) {
+      if (child.endsWith(".poster.jpg") || child.startsWith(".")) continue;
+      walk(path.join(abs, child), `f${hash(path.join(abs, child)).slice(0, 26)}`, child, id);
+    }
+  };
+  for (const [school, id] of Object.entries(ROOTS)) {
+    const abs = path.join(FIXTURES, "drive", school);
+    if (fs.existsSync(abs)) walk(abs, id, school, null);
+  }
+}
+
+const dims = new Map();
+async function driveMeta(node) {
+  const meta = { id: node.id, name: node.name, mimeType: node.mime, modifiedTime: node.modified, createdTime: node.modified, webViewLink: node.dir ? `https://drive.google.com/drive/folders/${node.id}` : `https://drive.google.com/file/d/${node.id}/view` };
+  if (node.dir) return meta;
+  meta.size = String(node.size);
+  if (node.mime.startsWith("image/")) {
+    if (!dims.has(node.id)) {
+      const info = await sharp(node.abs).metadata();
+      dims.set(node.id, { width: info.width, height: info.height });
+    }
+    meta.imageMediaMetadata = dims.get(node.id);
+    meta.thumbnailLink = `${ORIGIN}/gdrive/thumb/${node.id}=s220`;
+  } else if (node.mime.startsWith("video/")) {
+    meta.videoMediaMetadata = { width: 540, height: 960, durationMillis: "6000" };
+    if (fs.existsSync(`${node.abs}.poster.jpg`)) meta.thumbnailLink = `${ORIGIN}/gdrive/thumb/${node.id}=s220`;
+  }
+  return meta;
+}
+
+function sendFile(req, res, abs, mime) {
+  const stat = fs.statSync(abs);
+  const range = req.headers.range?.match(/^bytes=(\d*)-(\d*)$/);
+  if (range) {
+    const start = range[1] ? Number(range[1]) : 0;
+    const end = range[2] ? Math.min(Number(range[2]), stat.size - 1) : stat.size - 1;
+    res.writeHead(206, { "Content-Type": mime, "Content-Range": `bytes ${start}-${end}/${stat.size}`, "Content-Length": end - start + 1, "Accept-Ranges": "bytes" });
+    return fs.createReadStream(abs, { start, end }).pipe(res);
+  }
+  res.writeHead(200, { "Content-Type": mime, "Content-Length": stat.size, "Accept-Ranges": "bytes" });
+  fs.createReadStream(abs).pipe(res);
+}
+
+async function handleDrive(req, res, url) {
+  const p = url.pathname.replace(/^\/gdrive/, "");
+  const thumb = p.match(/^\/thumb\/([^=]+)=s(\d+)/);
+  if (thumb) {
+    const node = nodes.get(thumb[1]);
+    if (!node) return json(res, 404, { error: { message: "Not found" } });
+    const source = node.mime.startsWith("video/") ? `${node.abs}.poster.jpg` : node.abs;
+    const buffer = await sharp(source).resize({ width: Number(thumb[2]), height: Number(thumb[2]), fit: "inside" }).jpeg({ quality: 80 }).toBuffer();
+    res.writeHead(200, { "Content-Type": "image/jpeg", "Content-Length": buffer.length });
+    return res.end(buffer);
+  }
+  if (p === "/drive/v3/files") {
+    const parent = url.searchParams.get("q")?.match(/'([^']+)' in parents/)?.[1];
+    if (!nodes.has(parent)) return json(res, 404, { error: { message: `File not found: ${parent}` } });
+    const files = [];
+    for (const node of nodes.values()) if (node.parent === parent) files.push(await driveMeta(node));
+    return json(res, 200, { files });
+  }
+  const file = p.match(/^\/drive\/v3\/files\/([^/]+)(\/export)?$/);
+  if (file) {
+    const node = nodes.get(decodeURIComponent(file[1]));
+    if (!node) return json(res, 404, { error: { message: "File not found" } });
+    if (file[2]) {
+      res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" });
+      return res.end(fs.readFileSync(node.abs, "utf8"));
+    }
+    if (url.searchParams.get("alt") === "media") return sendFile(req, res, node.abs, node.mime);
+    return json(res, 200, await driveMeta(node));
+  }
+  json(res, 404, { error: { message: "Unknown Drive endpoint" } });
+}
+
+// ---- Canned intelligence ---------------------------------------------------------------
+
+const THEMES = [
+  { match: /concert|showcase|music|choir|orchestra/i, headline: "The stage is set", cta: "Join us", tags: ["#WinterConcert", "#PerformingArts", "#SchoolMusic"], category: "Concert", purpose: "Celebrate a term of music and drama and give every performer a real audience.", highlight: true },
+  { match: /science|stem|lab/i, headline: "Curiosity on show", cta: "See the projects", tags: ["#ScienceFair", "#STEM", "#YoungScientists"], category: "Academic", purpose: "Show enquiry-led learning in action through pupils' own experiments.", highlight: false },
+  { match: /open day|admission/i, headline: "Come and see for yourself", cta: "Book your visit", tags: ["#OpenDay", "#Admissions", "#BritishEducation"], category: "Open day", purpose: "Welcome prospective families and let them experience a school day.", highlight: true },
+  { match: /basketball|sport|football|finals/i, headline: "Four houses. One trophy.", cta: "Cheer them on", tags: ["#HouseSport", "#Basketball", "#SchoolSpirit"], category: "Sports", purpose: "Bring the whole school together around the house competition.", highlight: true },
+  { match: /model united nations|mun|debate/i, headline: "Students take the floor", cta: "Follow the debate", tags: ["#MUN", "#StudentLeadership", "#GlobalCitizens"], category: "Academic", purpose: "Develop student leadership, public speaking and global awareness.", highlight: true },
+  { match: /bake|charity|fundrais/i, headline: "Baked with heart", cta: "See the total", tags: ["#Charity", "#Community", "#BakeSale"], category: "Community", purpose: "Raise money for the school's chosen charity.", highlight: false },
+  { match: /reading|book|library/i, headline: "A week lost in books", cta: "Read more", tags: ["#ReadingWeek", "#LoveReading", "#PrimarySchool"], category: "Academic", purpose: "Build a love of reading across the Primary years.", highlight: false },
+  { match: /university|sixth form|careers/i, headline: "Next stop: university", cta: "Meet the universities", tags: ["#SixthForm", "#UniversityFair", "#FutureReady"], category: "Careers", purpose: "Help Sixth Form students explore their next step.", highlight: false },
+];
+const themeFor = (text) => THEMES.find((theme) => theme.match.test(text)) ?? { headline: text.slice(0, 40), cta: "Find out more", tags: ["#SchoolLife", "#Tbilisi"], category: "Community", purpose: null, highlight: false };
+const shortOf = (text) => (/British International School of Tbilisi/.test(text.slice(text.lastIndexOf("for ") > -1 ? 0 : 0)) && !/for British-Georgian Academy/.test(text) ? "BIST" : "BGA");
+
+function eventInfo(text) {
+  const folder = text.match(/Folder name: (.+)/)?.[1] ?? "Event";
+  const date = folder.match(/(\d{4}-\d{2}-\d{2})/)?.[1] ?? null;
+  const title = folder.replace(/\d{4}-\d{2}-\d{2}/, "").trim();
+  const notes = text.split("Notes found in the folder:")[1]?.split("Use only what")[0]?.trim() ?? "";
+  const theme = themeFor(title);
+  const has = !/no description document/.test(notes);
+  const body = notes.split("\n").filter((line) => line.trim() && !/^#|^Date:|^Place:|^Why we|^Key messages|^Purpose|^Audience|^Please|\d{4}-\d{2}-\d{2}/.test(line));
+  return {
+    title,
+    starts_on: date,
+    ends_on: notes.match(/(\d{4}-\d{2}-\d{2}) to (\d{4}-\d{2}-\d{2})/)?.[2] ?? null,
+    time_text: notes.match(/(\d{1,2}:\d{2}(?:[–-]\d{1,2}:\d{2})?)/)?.[1] ?? null,
+    location: notes.match(/(?:Place: |, )((?:Main Hall|Science Wing|Sports Hall|Auditorium))/)?.[1] ?? null,
+    category: theme.category,
+    purpose: has ? (notes.match(/(?:Why we do it|Purpose): (.+)/i)?.[1] ?? theme.purpose) : null,
+    description: has ? body.slice(1, 4).join(" ").slice(0, 600) || null : null,
+    audience: notes.match(/Audience: (.+)/)?.[1] ?? null,
+    key_messages: notes.match(/Key messages?: (.+)/)?.[1] ?? null,
+    suggest_highlight: theme.highlight,
+    suggest_reason: theme.highlight ? "A whole-school moment with strong visuals and an audience of parents: worth a campaign." : "A good community story, but one post is enough.",
+  };
+}
+
+function imageInfo(text) {
+  const name = text.match(/photo \("([^"]+)"\)/)?.[1] ?? "photo";
+  const quality = 3 + (parseInt(hash(name).slice(0, 2), 16) % 3);
+  return {
+    description: pickBy(name, ["Wide shot of the hall with the audience in soft focus and warm stage light behind.", "Close view of pupils mid-activity, lit from the side, with plenty of clean space above them.", "A group moment from the event with strong colour and a clear centre of attention.", "Detail shot with shallow focus; works well as a background behind text."]),
+    subjects: ["pupils", "event", "school hall"],
+    mood: pickBy(`${name}m`, ["warm and celebratory", "focused and calm", "energetic"]),
+    quality,
+    best_for: quality >= 4 ? ["cover", "carousel slide"] : ["carousel slide", "background for text"],
+    focal_x: 35 + (parseInt(hash(name).slice(2, 4), 16) % 30),
+    focal_y: 30 + (parseInt(hash(name).slice(4, 6), 16) % 25),
+    identifiable_children: false,
+    notes: quality >= 5 ? "" : "Crop slightly tighter on the left third.",
+  };
+}
+
+function videoInfo(text) {
+  const name = text.match(/clip \("([^"]+)"\)/)?.[1] ?? "clip.mp4";
+  return {
+    summary: `A six-second vertical clip (${name}). It opens on a slow push-in across the room, holds on the main action in the middle and ends on a wider view with the audience reacting.`,
+    orientation: "vertical",
+    scenes: [
+      { start: "0:00", end: "0:02", description: "Slow push-in, lights in soft focus", shot: "wide", quality: 4, good_for: "hook" },
+      { start: "0:02", end: "0:04", description: "The main action, centre frame, steady", shot: "medium", quality: 5, good_for: "emotional peak" },
+      { start: "0:04", end: "0:06", description: "Pull back to the audience applauding", shot: "wide", quality: 4, good_for: "ending" },
+    ],
+    best_moments: [
+      { start: "0:02", end: "0:04", why: "Sharpest and most expressive part of the clip" },
+      { start: "0:04", end: "0:06", why: "Natural ending with applause" },
+    ],
+    speech: "",
+    quotes: [],
+    audio_notes: "Room sound and applause only; usable under music.",
+    issues: ["Slight shake in the first second"],
+    suggested_uses: ["Reel opener", "Recap b-roll"],
+  };
+}
+
+function brandInfo(text) {
+  const bist = /\(BIST\)/.test(text);
+  return {
+    summary: `**Logo.** Use the full-colour crest on white or very light backgrounds and the reversed white version on brand colour or photography. Keep clear space equal to the height of the crest's shield on all sides. Never stretch, recolour or place the crest on a busy part of a photo.\n\n**Colour.** ${bist ? "Deep blue #0F3D6E leads, supported by teal #1B9AAA, with amber #F2B544 as a sparing accent." : "Navy #12284C leads, supported by crimson #B5121B, with gold #E8B44A as a sparing accent."} White and a warm off-white are the main backgrounds.\n\n**Typography.** ${bist ? "Plus Jakarta Sans" : "Montserrat"} for headings in bold or semibold, Inter for body copy. Headlines in sentence case, never all capitals for more than three words.\n\n**Photography.** Natural light, real moments, pupils absorbed in what they are doing. Avoid posed line-ups and heavy filters.\n\n**Tone.** Warm, confident and specific.\n\n**Don't.** No drop shadows on the logo, no gradients behind text, no more than two typefaces.`,
+    colors: bist ? { primary: "#0F3D6E", secondary: "#1B9AAA", accent: "#F2B544", background: "#FFFFFF", text: "#14171F" } : { primary: "#12284C", secondary: "#B5121B", accent: "#E8B44A", background: "#FFFFFF", text: "#14171F" },
+    heading_font: bist ? "Plus Jakarta Sans" : "Montserrat",
+    body_font: "Inter",
+    tagline: null,
+  };
+}
+
+function parseEvents(text) {
+  const events = [];
+  const pattern = /EVENT \[(evt_[a-z0-9]+)\]: (.+?)( \(marked HIGHLIGHT[^)]*\))?\n([\s\S]*?)(?=\nEVENT \[|\nALREADY SCHEDULED|$)/g;
+  let match;
+  while ((match = pattern.exec(text))) {
+    const body = match[4];
+    events.push({
+      id: match[1],
+      title: match[2].trim(),
+      highlight: !!match[3],
+      date: body.match(/- Dates: (\d{4}-\d{2}-\d{2})/)?.[1] ?? null,
+      videos: [...body.matchAll(/- \[(med_[a-z0-9]+)\] VIDEO/g)].map((m) => m[1]),
+      photos: [...body.matchAll(/- \[(med_[a-z0-9]+)\] PHOTO/g)].map((m) => m[1]),
+    });
+  }
+  return events;
+}
+
+function plan(text) {
+  const range = text.match(/from (\d{4}-\d{2}-\d{2}) .*? to (\d{4}-\d{2}-\d{2})/);
+  const today = text.match(/Today is (\d{4}-\d{2}-\d{2})/)?.[1] ?? range?.[1];
+  const from = range && range[1] > today ? range[1] : today;
+  const to = range?.[2] ?? addDays(from, 28);
+  const taken = new Set();
+  const ideas = [];
+  const all = ["instagram", "facebook", "linkedin"];
+  const push = (event, offset, format, phase, time, title, hook, concept, angle, media, production, rationale) => {
+    let date = addDays(event.date, offset);
+    if (date < from || date > to) return;
+    if (format !== "story") {
+      while (taken.has(date) && date <= to) date = addDays(date, 1);
+      if (date > to) return;
+      taken.add(date);
+    }
+    ideas.push({ event_id: event.id, title, format, phase, platforms: format === "story" ? ["instagram", "facebook"] : all, date, time, hook, concept, caption_angle: angle, media_ids: media, needs_production: production, rationale });
+  };
+  for (const event of parseEvents(text.split("EVENTS TO PLAN AROUND")[1] ?? "")) {
+    if (!event.date) continue;
+    const theme = themeFor(event.title);
+    if (event.highlight) {
+      push(event, -4, "static", "teaser", "12:30", `Save the date: ${event.title}`, `${event.title} is almost here.`, "A clean announcement with the date, time and place over the strongest photo from last time.", "Tell families exactly when and where, and why it is worth coming.", event.photos.slice(0, 1), false, "A static is the clearest way to land a date four days out.");
+      push(event, -2, "video", "teaser", "19:00", `Behind the scenes: ${event.title}`, "Two days to go. Here is what rehearsals look like.", "Fast cuts of preparation: hands, faces, the room filling up. Ends on the date.", "Build anticipation by showing the work that goes in.", event.videos.slice(0, 2), event.videos.length === 0, "Video first: a rehearsal reel will travel further than another graphic.");
+      push(event, 0, "story", "live", "09:00", `Today: ${event.title}`, "It is today.", "Three story frames through the day: setting up, doors open, first moment.", "Informal, live, in the moment.", [], false, "Stories keep the day itself present without crowding the feed.");
+      push(event, 1, "video", "recap", "19:00", `${event.title} in 30 seconds`, theme.headline, "The best moments cut to music: opening shot, three peaks, the applause, end card.", "Lead with the feeling, thank everyone who took part.", event.videos, true, "The recap reel is the highest-reach post of the arc, so it goes out while people still care.");
+      push(event, 3, "carousel", "recap", "12:30", `${event.title}: the moments`, "Swipe for the moments you might have missed.", "Six of the strongest photographs, one moment per slide.", "Let the photos speak; name year groups, not individuals.", event.photos.slice(0, 6), false, "Plenty of strong photos on file, so a carousel extends the story for two more days.");
+    } else {
+      const carousel = event.photos.length >= 4;
+      push(event, 1, carousel ? "carousel" : "static", "recap", "12:30", `${event.title} in pictures`, theme.headline, carousel ? "Five photographs with one line each." : "One strong photograph with a short headline.", "Keep it light: what happened and who took part.", event.photos.slice(0, carousel ? 5 : 1), false, "Not a highlighted event, so one light post is enough.");
+    }
+  }
+  ideas.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
+  const videos = ideas.filter((idea) => idea.format === "video").length;
+  return { summary: `Each highlighted event gets a teaser, day-of stories and a recap led by video; the others get one light post. ${videos} of the ${ideas.length} posts are video.`, ideas };
+}
+
+function copy(text) {
+  const event = text.match(/EVENT \[[^\]]+\]: (.+?)(?: \(marked|\n)/)?.[1]?.trim();
+  const idea = text.match(/THE IDEA\n- Title: (.+)/)?.[1]?.trim();
+  const subject = event || idea || "School life";
+  const format = text.match(/- Format: (.+)/)?.[1]?.trim() ?? "Static";
+  const wanted = (text.match(/- Platforms: (.+?)\. Write/)?.[1] ?? "Instagram, Facebook, LinkedIn").toLowerCase();
+  const bist = /for British International School of Tbilisi/.test(text);
+  const school = bist ? "British International School of Tbilisi" : "British-Georgian Academy";
+  const tag = bist ? "#BIST" : "#BGA";
+  const theme = themeFor(`${subject} ${idea ?? ""}`);
+  const date = text.match(/- Dates: (\d{4}-\d{2}-\d{2})/)?.[1];
+  const when = date ? new Date(`${date}T00:00:00Z`).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }) : null;
+  const time = text.match(/- Time: (.+)/)?.[1];
+  const place = text.match(/- Location: (.+)/)?.[1];
+  const purpose = text.match(/- Purpose: (.+)/)?.[1];
+  const revised = /This is a revision/.test(text);
+  const where = [when, time, place].filter(Boolean).join(" · ");
+  const detail = purpose ? purpose.replace(/\.$/, "") : `${subject} brings our community together`;
+  const out = {
+    title: idea || subject,
+    headline: revised ? `${subject}` : theme.headline,
+    subheadline: where,
+    cta: theme.cta,
+    slides: [],
+    video: null,
+    instagram: null,
+    facebook: null,
+    linkedin: null,
+    alt_text: `Photograph from ${subject} at ${school}, with the headline “${theme.headline}”.`,
+  };
+  if (/carousel/i.test(format)) {
+    out.slides = [
+      { title: theme.headline, body: `${subject} at ${bist ? "BIST" : "BGA"}` },
+      { title: "It starts long before the day", body: "Weeks of preparation, in classrooms and after school." },
+      { title: "Everyone has a part", body: "From the youngest year groups to our oldest students." },
+      { title: "The moment it comes together", body: "Nerves, focus, then the room goes quiet." },
+      { title: "And the feeling afterwards", body: "Pride, relief and a lot of smiles." },
+      { title: "Thank you for being there", body: `${theme.cta}: more from ${subject} on our page.` },
+    ];
+  }
+  if (/reel|video/i.test(format)) {
+    const clips = [...text.matchAll(/- \[(med_[a-z0-9]+)\] VIDEO "([^"]+)"/g)].map((m) => m[2]);
+    const source = (i) => (clips.length ? `${clips[i % clips.length]} 0:0${(i * 2) % 6}–0:0${((i * 2) % 6) + 2}` : "to be filmed");
+    out.video = {
+      hook: `${theme.headline} Open on the strongest two seconds, no title card.`,
+      duration: "24 seconds",
+      beats: [
+        { time: "0–2s", visual: `Hook shot (${source(0)})`, on_screen_text: theme.headline, audio: "Music in on the first frame" },
+        { time: "2–7s", visual: `Preparation, hands and faces (${source(1)})`, on_screen_text: "Weeks in the making", audio: "Beat builds" },
+        { time: "7–14s", visual: `The main moment, three quick cuts (${source(2)})`, on_screen_text: "", audio: "Drop on the cut" },
+        { time: "14–20s", visual: `Reactions and applause (${source(3)})`, on_screen_text: "Everyone had a part", audio: "Room sound under music" },
+        { time: "20–24s", visual: "End card with logo on brand colour", on_screen_text: theme.cta, audio: "Music out" },
+      ],
+      cover_text: subject.split(" ").slice(0, 4).join(" "),
+      audio_suggestion: "Upbeat instrumental, 110–120 bpm, no lyrics.",
+    };
+  }
+  const short = revised ? " (shorter version)" : "";
+  if (wanted.includes("instagram")) {
+    out.instagram = {
+      caption: `${theme.headline} ✨\n\n${detail}.${where ? `\n\n📍 ${where}` : ""}\n\n${theme.cta}: link in bio.${short}`,
+      hashtags: [tag, ...theme.tags, "#Tbilisi", "#BritishEducation"],
+    };
+  }
+  if (wanted.includes("facebook")) {
+    out.facebook = {
+      caption: `${subject} at ${school}.\n\n${detail}. Parents, grandparents and friends of the school are all part of what makes it special.${where ? `\n\nWhen and where: ${where}.` : ""}\n\nWill we see you there? Tell us in the comments.${short}`,
+      hashtags: [tag],
+    };
+  }
+  if (wanted.includes("linkedin")) {
+    out.linkedin = {
+      caption: `At ${school}, ${subject.toLowerCase()} is more than a date in the calendar. ${detail}.\n\nIt is one of the ways our pupils build confidence, teamwork and a sense of occasion alongside their academic work.${where ? `\n\n${where}.` : ""}${short}`,
+      hashtags: [tag, "#BritishEducation", "#Tbilisi", theme.tags[0]],
+    };
+  }
+  return out;
+}
+
+function visuals(text) {
+  const [, w, h] = text.match(/Canvas: (\d+) × (\d+) px/) ?? [null, "1080", "1350"];
+  const W = Number(w);
+  const H = Number(h);
+  const single = text.match(/Design slide (\d+) of a carousel/);
+  const count = single ? 1 : Number(text.match(/Return (\d+) blocks/)?.[1] ?? 1);
+  const says = text.split("WHAT IT SAYS")[1]?.split("WHAT IT IS FOR")[0] ?? "";
+  const colour = (name, fallback) => text.match(new RegExp(`${name} (#[0-9a-fA-F]{6})`))?.[1] ?? fallback;
+  const primary = colour("primary", "#12284C");
+  const accent = colour("accent", "#E8B44A");
+  const secondary = colour("secondary", "#B5121B");
+  const [, heading, bodyFont] = text.match(/headings '([^']+)', body '([^']+)'/) ?? [null, "Inter", "Inter"];
+  const photos = [...text.matchAll(/- (med_[a-z0-9]+): (\/api\/media\/\S+)/g)].map((m) => m[2]);
+  const logo = text.match(/- "[^"]+": (\/api\/assets\/[^\s(]+)/)?.[1];
+  const short = /for British International School of Tbilisi/.test(text) ? "BIST" : "BGA";
+  const revised = /This is a revision/.test(text);
+  const s = W / 1080;
+  const px = (n) => `${Math.round(n * s)}px`;
+  const esc = (t) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  const brand = logo ? `<img class="logo" src="${logo}" alt="">` : `<div class="mark">${short}</div>`;
+  const base = `.canvas{width:${W}px;height:${H}px;position:relative;overflow:hidden;font-family:'${bodyFont}',sans-serif;color:#fff;background:${primary}}
+.canvas img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
+.logo{position:absolute;top:${px(64)};left:${px(64)};height:${px(84)};width:auto;background:#fff;border-radius:${px(18)};padding:${px(12)}}
+.mark{position:absolute;top:${px(64)};left:${px(64)};font-family:'${heading}',sans-serif;font-weight:800;font-size:${px(34)};letter-spacing:.08em;background:#fff;color:${primary};padding:${px(14)} ${px(22)};border-radius:${px(16)}}
+h1{font-family:'${heading}',sans-serif;font-weight:800;line-height:1.02;letter-spacing:-.02em;margin:0}
+.cta{display:inline-block;background:${accent};color:${primary};font-family:'${heading}',sans-serif;font-weight:700;font-size:${px(34)};padding:${px(20)} ${px(38)};border-radius:${px(999)}}
+.dots{position:absolute;right:${px(64)};top:${px(84)};display:flex;gap:${px(10)}}.dots i{width:${px(14)};height:${px(14)};border-radius:50%;background:rgba(255,255,255,.4)}.dots i.on{background:#fff;width:${px(40)};border-radius:${px(10)}}`;
+  const vertical = H / W > 1.6;
+  const safeBottom = vertical ? 380 : 84;
+
+  const cover = (title, sub, cta, photo, dots) => `<style>${base}
+.shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.05) 30%,${primary}f2 88%)}
+.copy{position:absolute;left:${px(72)};right:${px(72)};bottom:${px(safeBottom)}}
+.kicker{font-size:${px(30)};font-weight:600;letter-spacing:.14em;text-transform:uppercase;opacity:.85;margin-bottom:${px(22)}}
+h1{font-size:${px(vertical ? 118 : revised ? 92 : 104)}}
+.sub{font-size:${px(36)};line-height:1.35;margin:${px(26)} 0 ${px(38)};opacity:.92;max-width:${px(860)}}</style>
+<div class="canvas">${photo ? `<img class="bg" src="${photo}" style="object-position:50% 40%" alt="">` : ""}<div class="shade"></div>${brand}${dots ?? ""}
+<div class="copy"><div class="kicker">${short} · ${revised ? "Updated" : "This term"}</div><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : `<div style="height:${px(34)}"></div>`}${cta ? `<span class="cta">${esc(cta)}</span>` : ""}</div></div>`;
+
+  const split = (title, body, photo, n, dots, flip) => `<style>${base}
+.canvas{background:#F7F4EE;color:${primary}}
+.photo{position:absolute;left:${px(56)};right:${px(56)};${flip ? "bottom" : "top"}:${px(56)};height:${Math.round(H * 0.56)}px;border-radius:${px(44)};overflow:hidden}
+.photo img{width:100%;height:100%;object-fit:cover}
+.copy{position:absolute;left:${px(72)};right:${px(72)};${flip ? "top" : "bottom"}:${px(flip ? 190 : 96)}}
+.num{font-family:'${heading}',sans-serif;font-weight:800;font-size:${px(40)};color:${secondary};margin-bottom:${px(18)}}
+h1{font-size:${px(76)}}
+p{font-size:${px(36)};line-height:1.35;margin:${px(22)} 0 0;color:#3b4252}
+.dots i{background:${primary}33}.dots i.on{background:${primary}}
+.mark,.logo{top:auto;bottom:${px(flip ? 64 : -400)};display:${flip ? "block" : "none"}}</style>
+<div class="canvas"><div class="photo">${photo ? `<img src="${photo}" alt="">` : `<div style="width:100%;height:100%;background:${primary}"></div>`}</div>${dots ?? ""}
+<div class="copy"><div class="num">${String(n).padStart(2, "0")}</div><h1>${esc(title)}</h1><p>${esc(body)}</p></div></div>`;
+
+  const closing = (title, body, cta, dots) => `<style>${base}
+.ring{position:absolute;right:${px(-180)};top:${px(-180)};width:${px(620)};height:${px(620)};border-radius:50%;border:${px(60)} solid ${accent};opacity:.9}
+.copy{position:absolute;left:${px(72)};right:${px(72)};bottom:${px(safeBottom + 40)}}
+h1{font-size:${px(96)}}p{font-size:${px(38)};line-height:1.35;margin:${px(26)} 0 ${px(44)};opacity:.9}</style>
+<div class="canvas"><div class="ring"></div>${brand}${dots ?? ""}<div class="copy"><h1>${esc(title)}</h1><p>${esc(body)}</p><span class="cta">${esc(cta || "Find out more")}</span></div></div>`;
+
+  const slides = [...says.matchAll(/Slide (\d+): "([^"]*)"(?:, then: "([^"]*)")?/g)].map((m) => ({ n: Number(m[1]), title: m[2], body: m[3] ?? "" }));
+  const cta = says.match(/Call to action[^:]*: "([^"]*)"/)?.[1] ?? "";
+  const blocks = [];
+  if (slides.length) {
+    const total = single ? Number(text.match(/(\d+)-slide/)?.[1] ?? 6) : slides.length;
+    slides.forEach((slide, i) => {
+      const n = slide.n;
+      const dots = `<div class="dots">${Array.from({ length: Math.min(total, 8) }, (_, d) => `<i${d === n - 1 ? ' class="on"' : ""}></i>`).join("")}</div>`;
+      const photo = photos.length ? photos[(n - 1) % photos.length] : null;
+      const html = n === 1 ? cover(slide.title, slide.body, "Swipe →", photo, dots) : n === total ? closing(slide.title, slide.body, cta, dots) : split(slide.title, slide.body, photo, n, dots, n % 2 === 1);
+      blocks.push(`<visual index="${i + 1}" note="${n === 1 ? "Cover: full-bleed photo with the promise in large type" : n === total ? "Closing slide on brand colour with the call to action" : "Photo-led slide, one moment and one line"}">\n${html}\n</visual>`);
+    });
+  } else {
+    const title = says.match(/(?:Headline|Cover title): "([^"]*)"/)?.[1] ?? "Untitled";
+    const sub = says.match(/Supporting line[^:]*: "([^"]*)"/)?.[1] ?? "";
+    for (let i = 0; i < count; i++) blocks.push(`<visual index="${i + 1}" note="Full-bleed photo, headline on a brand-colour gradient, logo top left">\n${cover(title, sub, cta, photos[0] ?? null, "")}\n</visual>`);
+  }
+  return blocks.join("\n\n");
+}
+
+function brief(text) {
+  const title = text.match(/exactly these sections:\n\n# (.+)/)?.[1] ?? "Production brief";
+  const line = (label) => text.match(new RegExp(`- ${label}: (.+)`))?.[1] ?? "to confirm";
+  const clips = [...text.matchAll(/- \[(med_[a-z0-9]+)\] VIDEO "([^"]+)"/g)].map((m) => m[2]);
+  const wishes = text.split("WHAT THE MARKETING TEAM WANTS")[1]?.split("VIDEO PLAYBOOK")[0]?.trim() ?? "";
+  const reviewed = !/not reviewed yet/.test(text) && clips.length > 0;
+  const src = (i, t) => (clips.length ? `${clips[i % clips.length]} ${t}${reviewed ? "" : " (to confirm against footage)"}` : "Pick-up needed");
+  const revision = /This is a revision/.test(text) ? "\n\n> Revised following the marketing team's change request." : "";
+  return `# ${title}${revision}
+
+## 1. Snapshot
+
+| | |
+|---|---|
+| School | ${line("School")} |
+| Deliverable | ${line("Deliverable")} |
+| Format | ${line("Format")} |
+| Platforms | ${line("Platforms")} |
+| Deadline | ${line("Deadline")} |
+
+## 2. Objective and key message
+
+Make people who were not in the room feel what it was like to be there, and make the families who were there proud to share it. **One thing to remember:** every pupil had a part, and it showed.
+
+## 3. Audience
+
+Current parents first, then prospective families who are deciding between schools. Both watch on a phone, with the sound off at first.
+
+## 4. Creative direction
+
+Warm, quick and human. Cut on the music, stay close to faces, and let the room sound breathe under the track. ${wishes && !wishes.startsWith("(") ? `The team asked for: ${wishes.split("\n")[0]}` : "No specific wishes were given, so this follows the video playbook."}
+
+## 5. Edit plan
+
+| # | Time | Picture | On-screen text | Sound |
+|---|---|---|---|---|
+| 1 | 0–2s | ${src(0, "0:02–0:04")} | The stage is set | Music in on frame one |
+| 2 | 2–8s | ${src(1, "0:00–0:02")} | Weeks in the making | Beat builds |
+| 3 | 8–16s | ${src(0, "0:02–0:04")}, three quick cuts | | Cut on the drop |
+| 4 | 16–22s | ${src(1, "0:04–0:06")} | Everyone had a part | Applause under music |
+| 5 | 22–26s | End card: logo on brand colour | Thank you | Music out |
+
+## 6. Source footage notes
+
+${clips.length ? clips.map((clip) => `- **${clip}**: ${reviewed ? "use 0:02–0:04 (sharpest, most expressive) and 0:04–0:06 (applause). Avoid the first second, which shakes slightly." : "not reviewed yet. Timecodes above are placeholders until the footage has been watched."}`).join("\n") : "No video files were selected. Everything in the edit plan is a pick-up."}
+
+## 7. Graphics and branding
+
+Logo on the end card only, on the primary brand colour. Captions in the body typeface, white with a soft shadow, inside the safe area. Burn in subtitles for any speech.
+
+## 8. Music and sound
+
+Upbeat instrumental, 110–120 bpm, licensed for social use. Keep the applause from the original audio at the end.
+
+## 9. Must-haves and must-avoids
+
+- Must have: the finale, at least two close-ups of faces, the audience reaction.
+- Must avoid: full names of pupils, any pupil without media consent, title cards before the hook.
+
+## 10. Pick-ups needed
+
+${clips.length >= 2 ? "None. The footage covers the story." : "A backstage or preparation shot for beat 2, and a clean wide of the room."}
+
+## 11. Deliverables and export specs
+
+One master at 1080 × 1920, H.264, 25 fps, under 60 MB. One 4:5 crop of the same edit for the feed. Cover frame as a separate JPEG.
+
+## 12. Open questions for marketing
+
+1. Which track do we have a licence for?
+2. Should the end card carry the admissions link?`;
+}
+
+function chat(body, text) {
+  const question = (body.messages?.at(-1)?.content ?? "").toString();
+  const events = [...text.matchAll(/- \[evt_[a-z0-9]+\] (\d{4}-\d{2}-\d{2}) · (.+?)( · HIGHLIGHT)?\n/g)].map((m) => ({ date: m[1], title: m[2], highlight: !!m[3] }));
+  if (/caption|write|draft/i.test(question)) {
+    return `Here is a first draft in the house style:\n\n> **The stage is set.** Months of rehearsal come together this week, and every pupil has a part.\n>\n> Join us in the Main Hall. Doors open at 18:00.\n\nWant it shorter, or adapted for LinkedIn? You can also open **Post Generator** to get all three platform versions and a visual in one go.`;
+  }
+  const upcoming = events.slice(0, 5);
+  if (!upcoming.length) return "There are no events in the knowledge base yet. Add them in **Knowledge Base**, or connect the Google Drive folder in **Settings** and they will appear on the next sync.";
+  return `Here is what is coming up:\n\n${upcoming.map((event) => `- **${event.title}** on ${event.date}${event.highlight ? " (highlighted)" : ""}`).join("\n")}\n\n${upcoming.some((event) => event.highlight) ? "The highlighted ones should each get a teaser, day-of stories and a recap reel. " : "None of these is highlighted yet. "}I would start with **${upcoming.find((event) => event.highlight)?.title ?? upcoming[0].title}**: it has the most footage on file, so a reel is realistic.`;
+}
+
+const VOICE = `**Personality.** Warm, proud and specific; a school that enjoys its pupils.\n**Openings.** A short statement of the moment, never a question. Often five words or fewer.\n**Length.** Two or three short paragraphs on Instagram, a little longer on Facebook.\n**Structure.** Moment, then what it meant, then one next step.\n**Vocabulary.** "pupils", "our community", "proud", year groups rather than names.\n**Emoji.** One or two, always at the end of a line.\n**Hashtags.** The school tag first, then three to five topical ones, on the last line.\n**Calls to action.** One per post, phrased as an invitation.\n**Language.** English first; Georgian for community announcements.\n**Never.** Exclamation-heavy hype, full names of pupils, more than one link.`;
+
+function answerClaude(body) {
+  const system = Array.isArray(body.system) ? body.system.map((b) => b.text).join("\n") : body.system ?? "";
+  const user = (body.messages ?? [])
+    .map((m) => (typeof m.content === "string" ? m.content : m.content.filter((b) => b.type === "text").map((b) => b.text).join("\n")))
+    .join("\n");
+  const text = `${system}\n${user}`;
+  const props = body.output_config?.format?.schema?.properties;
+  if (props) {
+    if (props.ideas) return JSON.stringify(plan(user));
+    if (props.suggest_highlight) return JSON.stringify(eventInfo(user));
+    if (props.focal_x) return JSON.stringify(imageInfo(user));
+    if (props.heading_font) return JSON.stringify(brandInfo(user));
+    if (props.instagram) return JSON.stringify(copy(user));
+    return "{}";
+  }
+  if (user.includes('<visual index="N"')) return visuals(user);
+  if (user.includes("Write a production brief")) return brief(user);
+  if (user.includes("voice profile")) return VOICE;
+  return chat(body, text);
+}
+
+// ---- HTTP ------------------------------------------------------------------------------
+
+function json(res, status, value, headers = {}) {
+  const text = JSON.stringify(value);
+  res.writeHead(status, { "Content-Type": "application/json", "Content-Length": Buffer.byteLength(text), ...headers });
+  res.end(text);
+}
+
+function readBody(req) {
+  return new Promise((resolve) => {
+    const chunks = [];
+    req.on("data", (chunk) => chunks.push(chunk));
+    req.on("end", () => resolve(Buffer.concat(chunks)));
+  });
+}
+
+const CLAUDE_MODELS = [
+  ["claude-fable-5-2", "Claude Fable 5.2"],
+  ["claude-opus-5-5", "Claude Opus 5.5"],
+  ["claude-sonnet-5-5", "Claude Sonnet 5.5"],
+  ["claude-haiku-5-5", "Claude Haiku 5.5"],
+];
+const GEMINI_MODELS = [
+  ["gemini-4-hydrogen", "Gemini 4 Hydrogen"],
+  ["gemini-3.8-flash", "Gemini 3.8 Flash"],
+  ["gemini-nano-banana-2.1", "Nano Banana 2.1"],
+];
+const uploads = new Map();
+
+async function handleClaude(req, res, url) {
+  if (req.headers["x-api-key"] === "invalid") return json(res, 401, { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } });
+  if (url.pathname === "/v1/models") {
+    return json(res, 200, { data: CLAUDE_MODELS.map(([id, display_name]) => ({ type: "model", id, display_name, created_at: "2026-06-01T00:00:00Z" })), has_more: false, first_id: CLAUDE_MODELS[0][0], last_id: CLAUDE_MODELS.at(-1)[0] });
+  }
+  const body = JSON.parse((await readBody(req)).toString("utf8"));
+  const text = answerClaude(body);
+  const usage = { input_tokens: 1200, output_tokens: Math.ceil(text.length / 4), cache_read_input_tokens: 4000, cache_creation_input_tokens: 0 };
+  const message = { id: `msg_${hash(text).slice(0, 12)}`, type: "message", role: "assistant", model: body.model, content: [], stop_reason: null, stop_sequence: null, usage };
+  await sleep(LATENCY);
+  if (!body.stream) return json(res, 200, { ...message, content: [{ type: "text", text }], stop_reason: "end_turn" });
+  res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache", Connection: "keep-alive" });
+  const send = (event, data) => res.write(`event: ${event}\ndata: ${JSON.stringify({ type: event, ...data })}\n\n`);
+  send("message_start", { message });
+  send("content_block_start", { index: 0, content_block: { type: "text", text: "" } });
+  const size = text.length > 6000 ? 420 : 48;
+  for (let i = 0; i < text.length; i += size) {
+    send("content_block_delta", { index: 0, delta: { type: "text_delta", text: text.slice(i, i + size) } });
+    await sleep(text.length > 6000 ? CHUNK_DELAY * 6 : CHUNK_DELAY);
+  }
+  send("content_block_stop", { index: 0 });
+  send("message_delta", { delta: { stop_reason: "end_turn", stop_sequence: null }, usage: { output_tokens: usage.output_tokens } });
+  send("message_stop", {});
+  res.end();
+}
+
+async function handleGemini(req, res, url) {
+  const p = url.pathname.replace(/^\/gemini/, "");
+  if (p.endsWith("/models")) return json(res, 200, { models: GEMINI_MODELS.map(([id, displayName]) => ({ name: `models/${id}`, displayName, supportedActions: ["generateContent"] })) });
+  if (p.startsWith("/upload/") && req.headers["x-goog-upload-command"] === "start") {
+    await readBody(req);
+    const id = hash(String(Math.random())).slice(0, 14);
+    uploads.set(id, { name: `files/${id}`, uri: `${ORIGIN}/gemini/v1beta/files/${id}`, mimeType: req.headers["x-goog-upload-header-content-type"] ?? "video/mp4", state: "ACTIVE" });
+    res.writeHead(200, { "x-goog-upload-url": `${ORIGIN}/gemini/upload-session/${id}`, "x-goog-upload-status": "active", "Content-Type": "application/json" });
+    return res.end("{}");
+  }
+  const session = p.match(/^\/upload-session\/(.+)$/);
+  if (session) {
+    const data = await readBody(req);
+    const file = uploads.get(session[1]);
+    file.sizeBytes = String(data.length);
+    return json(res, 200, { file }, { "x-goog-upload-status": "final" });
+  }
+  const file = p.match(/\/files\/([^/]+)$/);
+  if (file) {
+    if (req.method === "DELETE") return json(res, 200, {});
+    return json(res, 200, uploads.get(file[1]) ?? { name: `files/${file[1]}`, state: "ACTIVE", uri: `${ORIGIN}/gemini/v1beta/files/${file[1]}` });
+  }
+  if (p.endsWith("/interactions")) {
+    const body = JSON.parse((await readBody(req)).toString("utf8"));
+    const input = typeof body.input === "string" ? body.input : (body.input ?? []).filter((part) => part.type === "text").map((part) => part.text).join("\n");
+    await sleep(LATENCY);
+    let content;
+    if (body.response_format?.type === "image") {
+      const [w, h] = { "4:5": [1080, 1350], "9:16": [1080, 1920], "1:1": [1080, 1080], "16:9": [1200, 675] }[body.response_format.aspect_ratio] ?? [1080, 1350];
+      const title = input.match(/(?:Headline|Cover title|Slide \d+): "([^"]*)"/)?.[1] ?? "Generated image";
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}"><defs><linearGradient id="g" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#12284C"/><stop offset="1" stop-color="#3b1d5a"/></linearGradient></defs><rect width="100%" height="100%" fill="url(#g)"/><circle cx="${w * 0.8}" cy="${h * 0.2}" r="${w * 0.28}" fill="#E8B44A" opacity=".85"/><text x="72" y="${h - 220}" font-family="sans-serif" font-weight="700" font-size="84" fill="#fff">${title.replace(/&/g, "&amp;").replace(/</g, "&lt;").slice(0, 22)}</text><text x="72" y="${h - 130}" font-family="sans-serif" font-size="34" fill="#fff" opacity=".8">Simulated image model output</text></svg>`;
+      content = [{ type: "image", mime_type: "image/png", data: (await sharp(Buffer.from(svg)).png().toBuffer()).toString("base64") }];
+    } else {
+      const props = body.response_format?.schema?.properties ?? {};
+      const text = props.scenes ? JSON.stringify(videoInfo(input)) : props.instagram ? JSON.stringify(copy(input)) : "{}";
+      content = [{ type: "text", text }];
+    }
+    return json(res, 200, { id: `int_${hash(input).slice(0, 12)}`, status: "completed", model: body.model, steps: [{ type: "model_output", content }], usage: { total_input_tokens: 5200, total_output_tokens: 640 } });
+  }
+  json(res, 404, { error: { code: 404, message: `Unknown Gemini endpoint ${p}`, status: "NOT_FOUND" } });
+}
+
+indexDrive();
+http
+  .createServer(async (req, res) => {
+    const url = new URL(req.url, ORIGIN);
+    try {
+      if (url.pathname === "/gtoken") {
+        await readBody(req);
+        return json(res, 200, { access_token: "mock-drive-token", expires_in: 3600, token_type: "Bearer" });
+      }
+      if (url.pathname === "/reindex") {
+        indexDrive();
+        return json(res, 200, { nodes: nodes.size });
+      }
+      if (url.pathname.startsWith("/gdrive/")) return await handleDrive(req, res, url);
+      if (url.pathname.startsWith("/gemini/")) return await handleGemini(req, res, url);
+      if (url.pathname.startsWith("/v1/")) return await handleClaude(req, res, url);
+      json(res, 404, { error: "unknown mock route" });
+    } catch (error) {
+      console.error("[mock]", req.method, url.pathname, error);
+      if (!res.headersSent) json(res, 500, { error: { message: String(error) } });
+      else res.end();
+    }
+  })
+  .listen(PORT, "127.0.0.1", () => console.log(`[mock] Claude, Gemini and Drive stand-ins on ${ORIGIN} (${nodes.size} Drive items from ${FIXTURES})`));

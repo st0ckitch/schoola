@@ -1,0 +1,395 @@
+// Shapes shared by the server API and the client.
+
+export type Platform = "instagram" | "facebook" | "linkedin";
+export type MediaType = "video" | "carousel" | "static" | "story";
+export type Phase = "teaser" | "live" | "recap" | "evergreen";
+
+export interface User {
+  id: string;
+  email: string;
+  name: string;
+  role: "admin" | "member";
+  created_at: string;
+  last_login_at: string | null;
+}
+
+export interface BrandColors {
+  primary: string;
+  secondary: string;
+  accent: string;
+  background: string;
+  text: string;
+}
+
+export interface School {
+  id: string;
+  short_name: string;
+  name: string;
+  tagline: string | null;
+  about: string | null;
+  audience: string | null;
+  website: string | null;
+  socials: Partial<Record<Platform, string>>;
+  languages: string[];
+  colors: BrandColors;
+  fonts: { heading: string; body: string };
+  brand_summary: string | null;
+  voice_profile: string | null;
+  drive_folder_id: string | null;
+  drive_folder_url: string | null;
+  last_sync_at: string | null;
+  last_sync_status: string | null;
+  sort: number;
+}
+
+export type AssetKind = "logo" | "brandbook" | "font" | "reference" | "other";
+
+export interface Asset {
+  id: string;
+  school_id: string | null;
+  kind: AssetKind;
+  label: string | null;
+  name: string;
+  mime: string;
+  size: number;
+  width: number | null;
+  height: number | null;
+  meta: Record<string, unknown>;
+  created_at: string;
+  url: string;
+}
+
+export interface EventItem {
+  id: string;
+  school_id: string;
+  title: string;
+  starts_on: string | null;
+  ends_on: string | null;
+  time_text: string | null;
+  location: string | null;
+  purpose: string | null;
+  description: string | null;
+  audience: string | null;
+  key_messages: string | null;
+  highlight: boolean;
+  priority: number;
+  category: string | null;
+  source: "drive" | "manual";
+  drive_folder_id: string | null;
+  drive_url: string | null;
+  drive_path: string | null;
+  drive_doc_text: string | null;
+  ai_summary: string | null;
+  suggest_highlight: boolean | null;
+  suggest_reason: string | null;
+  locked: string[];
+  archived: boolean;
+  created_at: string;
+  updated_at: string;
+  synced_at: string | null;
+  // computed
+  images?: number;
+  videos?: number;
+  ideas?: number;
+  posts?: number;
+  cover_id?: string | null;
+}
+
+export interface ImageAnalysis {
+  description: string;
+  subjects: string[];
+  mood: string;
+  quality: number;
+  best_for: string[];
+  focal_x: number;
+  focal_y: number;
+  identifiable_children: boolean;
+  notes: string;
+}
+
+export interface VideoAnalysis {
+  summary: string;
+  orientation: string;
+  scenes: { start: string; end: string; description: string; shot: string; quality: number; good_for: string }[];
+  best_moments: { start: string; end: string; why: string }[];
+  speech: string;
+  quotes: { time: string; text: string; speaker: string }[];
+  audio_notes: string;
+  issues: string[];
+  suggested_uses: string[];
+}
+
+export interface MediaItem {
+  id: string;
+  event_id: string | null;
+  school_id: string;
+  source: "drive" | "upload";
+  name: string;
+  mime: string;
+  kind: "image" | "video";
+  size: number | null;
+  width: number | null;
+  height: number | null;
+  duration_ms: number | null;
+  drive_url: string | null;
+  analysis: string | null;
+  analysis_meta: Partial<ImageAnalysis & VideoAnalysis> | null;
+  analyzed_at: string | null;
+  created_at: string;
+  thumb: string;
+  url: string;
+}
+
+export interface Instruction {
+  id: string;
+  scope: string; // "all" or a school id
+  topic: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  sort: number;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface Playbook {
+  id: string;
+  media_type: MediaType;
+  scope: string;
+  title: string;
+  content: string;
+  enabled: boolean;
+  sort: number;
+  updated_by: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ReferencePost {
+  id: string;
+  school_id: string;
+  platform: Platform;
+  media_type: MediaType | null;
+  caption: string;
+  url: string | null;
+  posted_at: string | null;
+  metrics: { likes?: number; comments?: number; shares?: number; views?: number };
+  source: "manual" | "meta";
+  pinned: boolean;
+  created_at: string;
+}
+
+export type IdeaStatus = "scheduled" | "generated" | "published" | "dismissed";
+
+export interface Idea {
+  id: string;
+  school_id: string;
+  event_id: string | null;
+  title: string;
+  format: MediaType;
+  phase: Phase | null;
+  platforms: Platform[];
+  scheduled_on: string | null;
+  scheduled_time: string | null;
+  hook: string | null;
+  concept: string | null;
+  caption_angle: string | null;
+  rationale: string | null;
+  media_ids: string[];
+  needs_production: boolean;
+  status: IdeaStatus;
+  origin: "ai" | "manual";
+  batch_id: string | null;
+  post_id: string | null;
+  brief_id: string | null;
+  created_at: string;
+  updated_at: string;
+  event_title?: string | null;
+  event_highlight?: boolean;
+}
+
+export interface PlatformCopy {
+  caption: string;
+  hashtags: string[];
+}
+
+export interface VideoPlan {
+  hook: string;
+  duration: string;
+  beats: { time: string; visual: string; on_screen_text: string; audio: string }[];
+  cover_text: string;
+  audio_suggestion: string;
+}
+
+export interface PostCopy {
+  headline?: string;
+  subheadline?: string;
+  cta?: string;
+  slides?: { title: string; body: string }[];
+  platforms?: Partial<Record<Platform, PlatformCopy>>;
+  alt_text?: string;
+  video?: VideoPlan | null;
+}
+
+export type PostStatus = "generating" | "draft" | "approved" | "published" | "failed";
+
+export interface Visual {
+  id: string;
+  post_id: string;
+  idx: number;
+  kind: "html" | "image";
+  width: number;
+  height: number;
+  html: string | null;
+  image_url: string | null;
+  export_url: string | null;
+  note: string | null;
+  updated_at: string;
+}
+
+export interface Post {
+  id: string;
+  school_id: string;
+  event_id: string | null;
+  idea_id: string | null;
+  title: string;
+  media_type: MediaType;
+  mode: "copy" | "full";
+  platforms: Platform[];
+  language: string | null;
+  direction: string | null;
+  media_ids: string[];
+  copy: PostCopy;
+  status: PostStatus;
+  stage: string | null;
+  error: string | null;
+  scheduled_on: string | null;
+  scheduled_time: string | null;
+  models: Record<string, string>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  visuals?: Visual[];
+  event_title?: string | null;
+  cover?: Visual | null;
+}
+
+export interface BriefSpecs {
+  format?: string;
+  aspect?: string;
+  duration?: string;
+  platforms?: Platform[];
+}
+
+export interface Brief {
+  id: string;
+  school_id: string;
+  event_id: string | null;
+  idea_id: string | null;
+  title: string;
+  deliverable: string | null;
+  specs: BriefSpecs;
+  wishes: string | null;
+  media_ids: string[];
+  content: string;
+  status: "generating" | "draft" | "final" | "failed";
+  stage: string | null;
+  error: string | null;
+  deadline: string | null;
+  models: Record<string, string>;
+  created_by: string | null;
+  created_at: string;
+  updated_at: string;
+  event_title?: string | null;
+}
+
+export interface ActivityItem {
+  id: string;
+  at: string;
+  user_id: string | null;
+  user_name: string | null;
+  school_id: string | null;
+  type: string;
+  entity: string | null;
+  entity_id: string | null;
+  title: string;
+  detail: string | null;
+  meta: Record<string, unknown>;
+}
+
+export interface Job {
+  id: string;
+  type: string;
+  status: "running" | "done" | "failed";
+  label: string | null;
+  stage: string | null;
+  progress: number | null;
+  result: unknown;
+  error: string | null;
+  school_id: string | null;
+  entity_id: string | null;
+  created_at: string;
+  finished_at: string | null;
+}
+
+export interface ModelSettings {
+  brain: string;
+  planner: string;
+  visual: string;
+  brief: string;
+  vision: string;
+  extract: string;
+  copyProvider: "gemini" | "claude";
+  copyGemini: string;
+  copyClaude: string;
+  video: string;
+  visualEngine: "claude" | "gemini";
+  image: string;
+}
+
+export interface AppSettings {
+  workspaceName: string;
+  timezone: string;
+  models: ModelSettings;
+  effort: { planner: string; visual: string; brief: string; brain: string };
+  planner: { postsPerWeek: number; defaultPlatforms: Platform[] };
+  drive: { syncMinutes: number; aiExtract: boolean; autoAnalyzeImages: boolean };
+  refusalFallback: boolean;
+}
+
+export interface SecretInfo {
+  set: boolean;
+  source: "settings" | "env" | null;
+  hint: string | null;
+}
+
+export interface ProviderStatus {
+  claude: SecretInfo;
+  gemini: SecretInfo;
+  drive: SecretInfo & { email: string | null };
+}
+
+export interface Bootstrap {
+  user: User;
+  schools: School[];
+  settings: AppSettings;
+  providers: ProviderStatus;
+  logos: Record<string, string | null>;
+}
+
+export interface ChatThread {
+  id: string;
+  school_id: string | null;
+  title: string;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ChatMessage {
+  id: string;
+  thread_id: string;
+  role: "user" | "assistant";
+  content: string;
+  created_at: string;
+}
