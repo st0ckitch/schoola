@@ -121,7 +121,7 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
           </Field>
           <Field label="Event">
             <Select value={form.event_id} onChange={(event) => setForm({ ...form, event_id: event.target.value, media_ids: [] })}>
-              <option value="">Not tied to an event</option>
+              <option value="">Not tied to an event (the brain picks fitting photos from the library)</option>
               {events?.map((event) => (
                 <option key={event.id} value={event.id}>
                   {event.title}

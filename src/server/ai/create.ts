@@ -117,7 +117,7 @@ export async function planIdeas(input: {
 How to decide:
 - Events marked HIGHLIGHT are campaign moments. Give each a small arc where the dates allow: a teaser before the event, something from the day itself, and a recap within 48 hours after. Events without the mark get one light post at most, and none at all when there is nothing worth saying.
 - Video comes first. Reels outperform every other format for these accounts, so choose video whenever footage is on file or can realistically be filmed at the event. When the video still has to be filmed or edited, set needs_production so the team can brief the production crew. Choose a carousel when there are several strong photos or the story has steps; a static image only for announcements, reminders and single-image moments; a story for same-day, informal updates.
-- Work from the media actually on file for each event and reference it by id. Never plan a recap built on footage that does not exist yet without setting needs_production.
+- Every post is built on real pictures of the school. Work from the media actually on file and reference it by id in media_ids; set event_id to the event those pictures come from, also for evergreen ideas. Do not propose a post for which no photos or videos are on file, unless it is a video that still has to be filmed (then set needs_production). Never plan a recap built on footage that does not exist yet without setting needs_production.
 - At most ${input.perWeek} feed posts in any calendar week, counting what is already scheduled. Never two feed posts on the same day. Stories do not count towards either limit.
 - Only schedule within the range, and never before today. Use the posting times in the house rules; where they say nothing, use weekdays around 12:30 or 19:00.
 - Default platforms: ${input.platforms.map((p) => PLATFORM_LABEL[p]).join(", ")}. Drop LinkedIn for purely informal content and stories.
@@ -394,10 +394,29 @@ function textForVisual(request: DesignRequest): string {
  * Picks the photos a design is built on: the marketer's selection first, then the best of what
  * the event has, so there is always real material from the event itself to work with.
  */
-export function pickDesignMedia(request: { mediaIds: string[]; event: EventItem | null; mediaType: MediaType }): string[] {
+export function pickDesignMedia(request: { mediaIds: string[]; event: EventItem | null; mediaType: MediaType; school?: Pick<School, "id">; hint?: string | null }): string[] {
   const limit = request.mediaType === "carousel" ? 8 : 4;
   const chosen = request.mediaIds.slice(0, limit);
-  if (!request.event || chosen.length >= limit) return chosen;
+  if (chosen.length >= limit) return chosen;
+  if (!request.event) {
+    // A post that belongs to no event still shows the school's real pictures: the ones whose
+    // description or event best matches what the post is about, then simply the best ones.
+    if (!request.school) return chosen;
+    const words = new Set((request.hint ?? "").toLowerCase().match(/[\p{L}]{4,}/gu) ?? []);
+    const library = list<{ id: string; name: string; analysis: string | null; analysis_meta: { quality?: number } | null; event_title: string | null }>(
+      "media",
+      `SELECT m.id, m.name, m.analysis, m.analysis_meta, e.title AS event_title FROM media m LEFT JOIN events e ON e.id = m.event_id
+       WHERE m.school_id = ? AND m.removed = 0 AND m.kind = 'image' ORDER BY m.created_at DESC LIMIT 800`,
+      request.school.id,
+    ).filter((row) => !chosen.includes(row.id));
+    const scored = library.map((row, order) => {
+      const text = `${row.event_title ?? ""} ${row.analysis ?? ""} ${row.name}`.toLowerCase();
+      let matches = 0;
+      for (const word of words) if (text.includes(word)) matches++;
+      return { id: row.id, score: matches * 2500 + (row.analysis_meta?.quality ?? 3) * 1000 - order };
+    });
+    return [...chosen, ...scored.sort((a, b) => b.score - a.score).map((row) => row.id)].slice(0, limit);
+  }
   const rows = list<{ id: string; kind: string; analysis_meta: { quality?: number } | null }>(
     "media",
     "SELECT id, kind, analysis_meta FROM media WHERE event_id = ? AND removed = 0 ORDER BY name LIMIT 400",
@@ -425,7 +444,8 @@ export async function designVisuals(request: DesignRequest, onVisual?: (visual: 
   const settings = getSettings();
   const canvas = CANVASES[request.canvas];
   const count = slideCount(request);
-  const media = mediaByIds(pickDesignMedia(request));
+  const hint = [request.title, request.copy.headline, request.idea?.hook, request.idea?.concept, request.direction].filter(Boolean).join(" ");
+  const media = mediaByIds(pickDesignMedia({ ...request, hint }));
   const content: Block[] = [];
   const photoLines: string[] = [];
   for (const item of media) {
@@ -486,8 +506,8 @@ ${patterns.lines.length ? `- Brand graphics (the school's own patterns; optional
 PHOTOS
 ${
   photoLines.length
-    ? `These are real photographs from the event, attached above in this order. Reference them by the URL given.\n${photoLines.join("\n")}\n${count > 1 ? "Every slide" : "The design"} must be built on one of these photographs, shown large (at least half of the canvas, full-bleed or cropped into a brand shape). Never deliver a text-only ${count > 1 ? "slide" : "design"}, never invent or imply imagery that is not in these photos, and use a different photo on each slide for as long as they last.`
-    : "None are available. Make a typographic design on brand colours; do not use placeholder image boxes."
+    ? `These are real photographs from ${request.event ? "the event" : "the school's own events"}, attached above in this order. Reference them by the URL given.\n${photoLines.join("\n")}\n${count > 1 ? "Every slide" : "The design"} must be built on one of these photographs, shown large (at least half of the canvas, full-bleed or cropped into a brand shape). Never deliver a text-only ${count > 1 ? "slide" : "design"}, never invent or imply imagery that is not in these photos, and use a different photo on each slide for as long as they last.`
+    : "The school has no photographs on file yet. Make a typographic design on brand colours and brand graphics; do not use placeholder image boxes."
 }
 ${playbook ? `\nFORMAT PLAYBOOK\n${playbook}\n` : ""}
 HOW TO DELIVER
@@ -562,7 +582,7 @@ The work of a senior brand designer at a leading independent school: one clear f
 export async function renderImageVisual(request: DesignRequest, slide: number, styleReference: Buffer | null): Promise<{ data: Buffer; mime: string; model: string }> {
   const canvas = CANVASES[request.canvas];
   const model = geminiModels().image;
-  const media = mediaByIds(pickDesignMedia(request));
+  const media = mediaByIds(pickDesignMedia({ ...request, hint: [request.title, request.copy.headline, request.idea?.concept, request.direction].filter(Boolean).join(" ") }));
   const input: GeminiInput[] = [];
   const total = request.mediaType === "carousel" ? Math.max(1, request.copy.slides?.length ?? 1) : 1;
   const photo = media.length ? media[Math.min(slide, media.length - 1)] : null;

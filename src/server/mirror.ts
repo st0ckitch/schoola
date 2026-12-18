@@ -3,6 +3,7 @@
 // is the shared archive.
 import type { EventItem, School } from "@/lib/types";
 import { logActivity } from "./activity";
+import { calendarFor, syncCalendarEntry } from "./calendar";
 import { all, find, list, update } from "./db";
 import * as drive from "./drive";
 import { describeError } from "./jobs";
@@ -13,7 +14,13 @@ import { now } from "./util";
 interface EventRow extends EventItem {
   drive_doc_id: string | null;
   drive_synced_at: string | null;
+  calendar_event_id: string | null;
 }
+
+// The address people use to reach the workspace, remembered from their requests so that
+// calendar entries can link back to the event.
+const origin = () =>
+  (globalThis as unknown as { __scholaOrigin?: string }).__scholaOrigin ?? (process.env.RAILWAY_PUBLIC_DOMAIN ? `https://${process.env.RAILWAY_PUBLIC_DOMAIN}` : null);
 
 interface MediaRow {
   id: string;
@@ -123,8 +130,10 @@ async function copyEventOnce(eventId: string): Promise<void> {
 }
 
 // One event at a time, in the order they were asked for; asking twice while it waits is harmless.
-const g = globalThis as unknown as { __scholaMirror?: { queue: string[]; busy: boolean } };
+const g = globalThis as unknown as { __scholaMirror?: { queue: string[]; busy: boolean; calendar?: Set<string> } };
 const state = (g.__scholaMirror ??= { queue: [], busy: false });
+// Events whose calendar entry needs a look as well, not only their files.
+const calendarQueue = (state.calendar ??= new Set<string>());
 
 async function drain() {
   if (state.busy) return;
@@ -132,15 +141,28 @@ async function drain() {
   try {
     while (state.queue.length) {
       const eventId = state.queue.shift()!;
+      const calendarToo = calendarQueue.delete(eventId);
+      if (mirrorStatus().on) {
+        try {
+          await copyEvent(eventId);
+        } catch (error) {
+          const message = describeError(error);
+          console.warn(`[drive copy] ${eventId}: ${message}`);
+          update("events", eventId, { drive_state: "error", drive_error: message });
+          failPending(eventId, message);
+          const event = find<EventItem>("events", eventId);
+          if (event) logActivity({ school_id: event.school_id, type: "drive.copy_failed", entity: "event", entity_id: eventId, title: `Could not copy “${event.title}” to Google Drive`, detail: message });
+        }
+      }
+      if (!calendarToo) continue;
       try {
-        await copyEvent(eventId);
+        await syncCalendarEntry(eventId, origin());
       } catch (error) {
         const message = describeError(error);
-        console.warn(`[drive copy] ${eventId}: ${message}`);
-        update("events", eventId, { drive_state: "error", drive_error: message });
-        failPending(eventId, message);
+        console.warn(`[calendar] ${eventId}: ${message}`);
+        update("events", eventId, { calendar_state: "error", calendar_error: message });
         const event = find<EventItem>("events", eventId);
-        if (event) logActivity({ school_id: event.school_id, type: "drive.copy_failed", entity: "event", entity_id: eventId, title: `Could not copy “${event.title}” to Google Drive`, detail: message });
+        if (event) logActivity({ school_id: event.school_id, type: "drive.calendar_failed", entity: "event", entity_id: eventId, title: `Could not add “${event.title}” to Google Calendar`, detail: message });
       }
     }
   } finally {
@@ -154,31 +176,58 @@ function failPending(eventId: string, message: string) {
   }
 }
 
-/** Asks for an event (and any files not yet copied) to be brought up to date in Drive. */
-export function queueCopy(eventId: string) {
-  if (!mirrorStatus().on) return;
-  const event = find<EventItem>("events", eventId);
+/**
+ * Asks for an event to be brought up to date outside the platform: its Drive copy and its
+ * calendar entry. "files" is for new uploads, which change nothing in the calendar.
+ */
+export function queueCopy(eventId: string, what: "all" | "files" = "all") {
+  const event = find<EventRow>("events", eventId);
   if (!event) return;
-  update("events", eventId, { drive_state: "pending", drive_error: null });
-  for (const item of all<{ id: string }>("SELECT id FROM media WHERE event_id = ? AND source = 'upload' AND drive_file_id IS NULL AND removed = 0", eventId)) {
-    update("media", item.id, { drive_state: "pending", drive_error: null });
+  const school = find<School>("schools", event.school_id);
+  const toDrive = mirrorStatus().on;
+  // New files only concern the calendar when the event never made it there.
+  const calendarToo = what === "all" || event.calendar_state === "pending" || event.calendar_state === "error";
+  const inCalendar = calendarToo && !!school && event.source === "manual" && calendarFor(school).on;
+  // An entry that should no longer exist still needs a pass to be taken out.
+  const stale = calendarToo && (!!event.calendar_event_id || !!event.calendar_state);
+  if (!toDrive && !inCalendar && !stale) return;
+  if (inCalendar || stale) calendarQueue.add(eventId);
+  if (toDrive) {
+    update("events", eventId, { drive_state: "pending", drive_error: null });
+    for (const item of all<{ id: string }>("SELECT id FROM media WHERE event_id = ? AND source = 'upload' AND drive_file_id IS NULL AND removed = 0", eventId)) {
+      update("media", item.id, { drive_state: "pending", drive_error: null });
+    }
   }
+  if (inCalendar && event.starts_on && !event.archived) update("events", eventId, { calendar_state: "pending", calendar_error: null });
   if (!state.queue.includes(eventId)) state.queue.push(eventId);
   void drain();
 }
 
+/** After a school's calendar is chosen or changed: bring every event made here into line. */
+export function queueSchoolCalendar(schoolId: string) {
+  for (const event of all<{ id: string }>("SELECT id FROM events WHERE school_id = ? AND source = 'manual' AND archived = 0 ORDER BY starts_on", schoolId)) queueCopy(event.id);
+}
+
 /** Picks up everything that never made it across: after a restart, or once Drive is connected. */
 export function queueMissingCopies(): number {
-  if (!mirrorStatus().on) return 0;
-  const events = list<EventItem>(
-    "events",
-    `SELECT e.* FROM events e WHERE e.archived = 0 AND (
-       (e.source = 'manual' AND (e.drive_folder_id IS NULL OR e.drive_state IN ('pending', 'error')))
-       OR EXISTS (SELECT 1 FROM media m WHERE m.event_id = e.id AND m.source = 'upload' AND m.drive_file_id IS NULL AND m.removed = 0)
-     ) ORDER BY e.created_at LIMIT 500`,
-  );
-  for (const event of events) queueCopy(event.id);
-  return events.length;
+  const ids = new Set<string>();
+  if (mirrorStatus().on) {
+    for (const event of list<EventItem>(
+      "events",
+      `SELECT e.* FROM events e WHERE e.archived = 0 AND (
+         (e.source = 'manual' AND (e.drive_folder_id IS NULL OR e.drive_state IN ('pending', 'error')))
+         OR EXISTS (SELECT 1 FROM media m WHERE m.event_id = e.id AND m.source = 'upload' AND m.drive_file_id IS NULL AND m.removed = 0)
+       ) ORDER BY e.created_at LIMIT 500`,
+    )) ids.add(event.id);
+  }
+  // Events that belong in a calendar and are not there yet.
+  for (const event of all<{ id: string }>(
+    `SELECT e.id FROM events e JOIN schools s ON s.id = e.school_id
+     WHERE e.source = 'manual' AND e.archived = 0 AND e.starts_on IS NOT NULL AND s.calendar_id IS NOT NULL
+       AND (e.calendar_event_id IS NULL OR e.calendar_state IN ('pending', 'error')) ORDER BY e.created_at LIMIT 500`,
+  )) ids.add(event.id);
+  for (const id of ids) queueCopy(id);
+  return ids.size;
 }
 
 /** Moves a file's Drive copy to the bin. Returns false when Drive would not do it. */

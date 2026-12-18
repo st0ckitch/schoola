@@ -55,7 +55,9 @@ fs.mkdirSync(WRITE_DIR, { recursive: true });
 const written = new Map();
 const sessions = new Map();
 // Flip with /control?quota=1 to behave like a service account writing into a My Drive folder.
-const control = { quota: false, readonly: false };
+// calendardenied=1: the calendar is not shared with the connection; calendaroff=1: the Calendar
+// API is not enabled; nocalendar=1: the person unticks Calendar on Google's sign-in page.
+const control = { quota: false, readonly: false, calendardenied: false, calendaroff: false, nocalendar: false };
 const newId = () => `w${crypto.randomBytes(13).toString("hex")}`;
 function addWritten(node) {
   written.set(node.id, node);
@@ -99,8 +101,79 @@ function sendFile(req, res, abs, mime) {
   fs.createReadStream(abs).pipe(res);
 }
 
+// ---- Pretend Calendar ----------------------------------------------------------------
+
+const CALENDARS = [
+  { id: "marketing.team@example.com", summary: "marketing.team@example.com", primary: true, accessRole: "owner" },
+  { id: "c_marketing0001@group.calendar.google.com", summary: "Marketing", accessRole: "writer" },
+  { id: "c_bgaevents0001@group.calendar.google.com", summary: "BGA Events", accessRole: "writer" },
+  { id: "c_bistevents001@group.calendar.google.com", summary: "BIST Events", accessRole: "owner" },
+  { id: "c_holidays00001@group.calendar.google.com", summary: "Holidays in Georgia", accessRole: "reader" },
+];
+const calendarEntries = new Map();
+
+async function handleCalendar(req, res, p) {
+  if (control.calendaroff) {
+    return json(res, 403, { error: { code: 403, message: "Google Calendar API has not been used in project 123 before or it is disabled.", errors: [{ reason: "accessNotConfigured" }], status: "PERMISSION_DENIED" } });
+  }
+  if (control.nocalendar && !usingService(req)) {
+    return json(res, 403, { error: { code: 403, message: "Request had insufficient authentication scopes.", errors: [{ reason: "insufficientPermissions" }], status: "PERMISSION_DENIED" } });
+  }
+  if (p === "/users/me/calendarList" && req.method === "GET") {
+    // A service account's own list is empty: calendars shared with it do not appear by themselves.
+    return json(res, 200, { items: usingService(req) ? [] : CALENDARS.filter((calendar) => calendar.accessRole !== "reader") });
+  }
+  const match = p.match(/^\/calendars\/([^/]+)\/events(?:\/([^/]+))?$/);
+  if (!match) return json(res, 404, { error: { code: 404, message: "Not Found" } });
+  const calendarId = decodeURIComponent(match[1]);
+  const calendar = CALENDARS.find((item) => item.id === calendarId);
+  if (!calendar) return json(res, 404, { error: { code: 404, message: "Not Found", errors: [{ reason: "notFound" }] } });
+  if (control.calendardenied || calendar.accessRole === "reader") {
+    return json(res, 403, { error: { code: 403, message: "You need to have writer access to this calendar.", errors: [{ reason: "requiredAccessLevel" }] } });
+  }
+  const entryId = match[2] ? decodeURIComponent(match[2]) : null;
+  if (!entryId && req.method === "POST") {
+    const body = JSON.parse((await readBody(req)).toString("utf8"));
+    if (!body.start || !body.end) return json(res, 400, { error: { code: 400, message: "Missing end time." } });
+    const id = crypto.randomBytes(13).toString("hex");
+    const saved = { ...body, id, calendarId, status: "confirmed", htmlLink: `https://www.google.com/calendar/event?eid=${Buffer.from(`${id} ${calendarId}`).toString("base64url")}`, updated: new Date().toISOString() };
+    calendarEntries.set(id, saved);
+    return json(res, 200, saved);
+  }
+  const existing = entryId ? calendarEntries.get(entryId) : null;
+  if (!existing || existing.calendarId !== calendarId) return json(res, 404, { error: { code: 404, message: "Not Found", errors: [{ reason: "notFound" }] } });
+  if (existing.status === "cancelled") return json(res, 410, { error: { code: 410, message: "Resource has been deleted", errors: [{ reason: "deleted" }] } });
+  if (req.method === "PATCH") {
+    const body = JSON.parse((await readBody(req)).toString("utf8"));
+    // Like Google: objects are merged, and a field sent as null is cleared.
+    const merge = (target, patch) => {
+      for (const [key, value] of Object.entries(patch)) {
+        if (value === null) delete target[key];
+        else if (typeof value === "object" && !Array.isArray(value)) target[key] = merge({ ...(target[key] ?? {}) }, value);
+        else target[key] = value;
+      }
+      return target;
+    };
+    const next = merge(structuredClone(existing), body);
+    for (const side of ["start", "end"]) {
+      if (next[side]?.date && next[side]?.dateTime) return json(res, 400, { error: { code: 400, message: "Invalid start time." } });
+    }
+    Object.assign(existing, next, { updated: new Date().toISOString(), revisions: (existing.revisions ?? 0) + 1 });
+    for (const key of Object.keys(existing)) if (!(key in next) && !["updated", "revisions"].includes(key)) delete existing[key];
+    return json(res, 200, existing);
+  }
+  if (req.method === "DELETE") {
+    existing.status = "cancelled";
+    res.writeHead(204);
+    return res.end();
+  }
+  if (req.method === "GET") return json(res, 200, existing);
+  return json(res, 405, { error: { code: 405, message: "Method not allowed" } });
+}
+
 async function handleDrive(req, res, url) {
   const p = url.pathname.replace(/^\/gdrive/, "");
+  if (p.startsWith("/calendar/v3/")) return handleCalendar(req, res, p.replace(/^\/calendar\/v3/, ""));
   const thumb = p.match(/^\/thumb\/([^=]+)=s(\d+)/);
   if (thumb) {
     const node = nodes.get(thumb[1]);
@@ -753,7 +826,8 @@ http
         const grant = form.get("grant_type");
         if (grant === "authorization_code") {
           if (form.get("code") !== "mock-code") return json(res, 400, { error: "invalid_grant", error_description: "Bad code" });
-          return json(res, 200, { access_token: "mock-google-token", refresh_token: "mock-refresh-token", expires_in: 3600, token_type: "Bearer" });
+          const scope = ["https://www.googleapis.com/auth/drive.file", ...(control.nocalendar ? [] : ["https://www.googleapis.com/auth/calendar.events", "https://www.googleapis.com/auth/calendar.calendarlist.readonly"])].join(" ");
+          return json(res, 200, { access_token: "mock-google-token", refresh_token: "mock-refresh-token", expires_in: 3600, token_type: "Bearer", scope });
         }
         if (grant === "refresh_token") {
           if (form.get("refresh_token") !== "mock-refresh-token") return json(res, 400, { error: "invalid_grant", error_description: "Token has been expired or revoked." });
@@ -771,7 +845,11 @@ http
       }
       if (url.pathname === "/control") {
         for (const key of Object.keys(control)) if (url.searchParams.has(key)) control[key] = url.searchParams.get(key) === "1";
-        return json(res, 200, { ...control, written: [...written.values()].filter((node) => !node.trashed).map((node) => ({ id: node.id, name: node.name, parent: node.parent, dir: node.dir, size: node.size })) });
+        return json(res, 200, {
+          ...control,
+          written: [...written.values()].filter((node) => !node.trashed).map((node) => ({ id: node.id, name: node.name, parent: node.parent, dir: node.dir, size: node.size })),
+          calendar: [...calendarEntries.values()].map((entry) => ({ id: entry.id, calendar: CALENDARS.find((item) => item.id === entry.calendarId)?.summary, status: entry.status, summary: entry.summary, start: entry.start, end: entry.end, location: entry.location, description: entry.description, source: entry.source, revisions: entry.revisions ?? 0 })),
+        });
       }
       if (url.pathname === "/reindex") {
         indexDrive();

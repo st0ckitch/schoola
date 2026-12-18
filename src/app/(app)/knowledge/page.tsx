@@ -47,6 +47,8 @@ function AddEventModal({ open, onClose, onCreated }: { open: boolean; onClose: (
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, current, boot.schools]);
   const drive = boot.providers.drive.set && boot.settings.drive.mirror;
+  const chosen = boot.schools.find((school) => school.id === form.school_id);
+  const inCalendar = boot.providers.drive.set && boot.providers.drive.calendar && chosen?.calendar_id ? chosen : null;
   const add = (picked: File[]) => setFiles((existing) => [...existing, ...picked.filter((file) => !existing.some((item) => item.name === file.name && item.size === file.size))]);
   const submit = async () => {
     setBusy(true);
@@ -65,7 +67,7 @@ function AddEventModal({ open, onClose, onCreated }: { open: boolean; onClose: (
       open={open}
       onOpenChange={(value) => !value && onClose()}
       title="Add an event"
-      description={drive ? "Describe the event and add its photos and videos. A folder for it is made in Google Drive and everything is copied there for you." : "Describe the event and add its photos and videos. You can add more, and fill in details, afterwards."}
+      description={`${drive ? "Describe the event and add its photos and videos. A folder for it is made in Google Drive and everything is copied there for you." : "Describe the event and add its photos and videos. You can add more, and fill in details, afterwards."}${inCalendar ? ` It is also put in Google Calendar${inCalendar.calendar_name ? ` (${inCalendar.calendar_name})` : ""}.` : ""}`}
       size="lg"
       footer={
         <>
@@ -202,7 +204,7 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
       ) : !events.length ? (
         <Card>
           <EmptyState icon={<Library />} title={query || onlyHighlighted ? "No events match" : when === "past" ? "No past events" : "No events yet"}>
-            {query || onlyHighlighted ? "Try a different search or clear the filter." : "Link each school's Google Drive folder in Settings and events appear here on their own, with their notes and media. You can also add one by hand."}
+            {query || onlyHighlighted ? "Try a different search or clear the filter." : "Add your first event and drop in its photos and videos. The brain plans and writes posts from what you add here, and everything is copied to Google Drive once Drive is connected."}
           </EmptyState>
         </Card>
       ) : (
@@ -419,7 +421,9 @@ function KnowledgePage() {
     router.replace(`/knowledge${next.size ? `?${next}` : ""}`, { scroll: false });
   };
 
-  const linked = boot.schools.filter((school) => school.drive_folder_id && (!current || current.id === school.id));
+  // Reading folders in from Drive only applies to folders the team linked, and only while that is switched on.
+  const importing = boot.providers.drive.set && boot.settings.drive.importEvents && boot.providers.drive.mode !== "google";
+  const linked = importing ? boot.schools.filter((school) => school.drive_folder_id && !school.drive_folder_owned && (!current || current.id === school.id)) : [];
   const lastSync = linked.map((school) => school.last_sync_at).filter(Boolean).sort().at(-1);
   const syncError = linked.find((school) => school.last_sync_status?.startsWith("error"));
 
@@ -450,17 +454,17 @@ function KnowledgePage() {
         subtitle="Everything the brain knows about the schools: events and why they matter, the media on file, how the schools really write, and the brand."
         actions={
           <>
-            {boot.providers.drive.set && linked.length ? (
+            {linked.length ? (
               <Tooltip label={lastSync ? `Last synced ${timeAgo(lastSync)}. Drive is checked every ${boot.settings.drive.syncMinutes} minutes.` : "Read the Drive folders now"}>
                 <Button icon={<FolderSync />} loading={syncing} onClick={sync}>
                   Sync Drive
                 </Button>
               </Tooltip>
-            ) : (
+            ) : !boot.providers.drive.set ? (
               <Link href="/settings?tab=sources">
                 <Button icon={<FolderSync />}>Connect Drive</Button>
               </Link>
-            )}
+            ) : null}
             <Button variant="primary" icon={<Plus />} onClick={() => setAdding(true)}>
               Add event
             </Button>

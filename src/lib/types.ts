@@ -50,6 +50,9 @@ export interface School {
   drive_folder_url: string | null;
   /** True when the platform created the Drive folder itself (connected Google account). */
   drive_folder_owned: boolean;
+  /** The Google Calendar this school's events are added to, if any. */
+  calendar_id: string | null;
+  calendar_name: string | null;
   last_sync_at: string | null;
   last_sync_status: string | null;
   sort: number;
@@ -103,6 +106,10 @@ export interface EventItem {
   /** The copy of this event in Google Drive: null when there is none. */
   drive_state: DriveState | null;
   drive_error: string | null;
+  /** The event's entry in Google Calendar: null when there is none. */
+  calendar_state: DriveState | null;
+  calendar_error: string | null;
+  calendar_url: string | null;
   // computed
   images?: number;
   videos?: number;
@@ -412,6 +419,8 @@ export interface ProviderStatus {
     /** Which connection is used: a signed-in Google account wins over a service account. */
     mode: "google" | "service" | null;
     google: { clientSet: boolean; connected: boolean; email: string | null };
+    /** Whether the connection in use is allowed to add events to Google Calendar. */
+    calendar: boolean;
   };
 }
 

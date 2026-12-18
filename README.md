@@ -66,6 +66,15 @@ There are two ways to connect, both under **Settings → Google Drive**:
 
 Deleting an event made in the platform moves its Drive folder to Drive's bin.
 
+### Google Calendar
+
+Events made in the platform can also be put into a Google Calendar, one calendar per school, chosen under **Settings → Google Drive → Google Calendar**. The entry carries the event's name, date, time, location and purpose and a link back to the event. Change the event and its entry follows; delete the event and the entry is removed. Events get an all-day entry unless their time reads like `18:30–20:00`. Events imported from a Drive folder and events without a date are left out.
+
+It uses the same Google connection as Drive, so enable the **Google Calendar API** in the same Google Cloud project:
+
+- **Google account.** The sign-in also asks to add events to calendars and to list them, so a calendar is picked by name. Calendar access is a "sensitive" permission for Google: an app set to *Internal* (Google Workspace) needs nothing more, an *External* app shows a "not verified" page that has to be clicked through.
+- **Service account.** Share the calendar with the service account's address ("Make changes to events") and paste the calendar ID.
+
 ## Configuration
 
 | Variable | Purpose |
@@ -102,6 +111,7 @@ src/server/              server code
   ai/                    Claude and Gemini clients, the knowledge context, and each AI task
   drive.ts               Google Drive: reading, writing, sign-in
   mirror.ts, sync.ts     copying events to Drive, and bringing Drive folders in
+  calendar.ts            putting events into Google Calendar
   uploads.ts, reset.ts   uploads in pieces; clearing data with a safety copy
   pipeline.ts            background jobs: generation, planning, analysis
   db.ts, seed.ts         SQLite schema and first-run content
@@ -131,4 +141,4 @@ In that mode any text works as an API key, and the Drive folder ids are `mock-dr
 - Accounts use scrypt-hashed passwords and HTTP-only session cookies. Admins manage keys, models, sources and the team; members use everything else.
 - API keys are encrypted at rest (AES-256-GCM) and are never sent back to the browser.
 - Generated visuals are rendered in a sandboxed frame that cannot run scripts, and are sanitised on the server before they are stored.
-- The Drive connection is read-only.
+- A connected Google account can reach only the Drive files and folders the platform created itself, and can add events to that account's calendars. A service account can reach only the folders and calendars shared with it.

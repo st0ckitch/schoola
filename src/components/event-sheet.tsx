@@ -58,6 +58,50 @@ function DriveCopy({ event, onRetry }: { event: EventItem; onRetry: () => void }
   return null;
 }
 
+/** Where the event's entry in Google Calendar stands. Says nothing when no calendar is in use. */
+function CalendarEntry({ event, calendar, onRetry }: { event: EventItem; calendar: string | null; onRetry: () => void }) {
+  if (event.source !== "manual") return null;
+  if (event.calendar_state === "error") {
+    return (
+      <div className="flex items-start justify-between gap-3 rounded-2xl bg-amber-wash px-4 py-3 text-[12.5px] leading-relaxed text-amber-ink">
+        <span className="flex min-w-0 items-start gap-2">
+          <TriangleAlert className="mt-0.5 size-3.5 shrink-0" />
+          <span>Not added to Google Calendar. {event.calendar_error}</span>
+        </span>
+        <button onClick={onRetry} className="shrink-0 font-medium underline underline-offset-2">
+          Try again
+        </button>
+      </div>
+    );
+  }
+  if (event.calendar_state === "pending") {
+    return (
+      <div className="flex items-center gap-2 rounded-2xl bg-wash px-4 py-3 text-[12.5px] text-muted">
+        <Spinner className="size-3.5" /> Adding to Google Calendar
+      </div>
+    );
+  }
+  if (event.calendar_state === "synced") {
+    return (
+      <div className="flex items-center justify-between gap-3 rounded-2xl bg-wash px-4 py-3 text-[12.5px] text-muted">
+        <span className="flex min-w-0 items-center gap-2">
+          <Check className="size-3.5 shrink-0 text-green-ink" />
+          <span className="truncate">In Google Calendar{calendar ? `: ${calendar}` : ""}</span>
+        </span>
+        {event.calendar_url ? (
+          <a href={event.calendar_url} target="_blank" rel="noreferrer" className="flex shrink-0 items-center gap-1 font-medium text-ink-soft hover:text-ink">
+            Open in Calendar <ExternalLink className="size-3.5" />
+          </a>
+        ) : null}
+      </div>
+    );
+  }
+  if (calendar && !event.starts_on) {
+    return <div className="rounded-2xl bg-wash px-4 py-3 text-[12.5px] text-muted">Set a start date and this event is put in Google Calendar ({calendar}).</div>;
+  }
+  return null;
+}
+
 const TEXT_FIELDS = ["title", "starts_on", "ends_on", "time_text", "location", "category", "purpose", "description", "audience", "key_messages"] as const;
 type TextField = (typeof TEXT_FIELDS)[number];
 
@@ -67,9 +111,11 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
   const refresh = useRefresh();
   const uploads = useUploads(eventId);
   const uploading = uploads.some((item) => item.state === "waiting" || item.state === "sending");
-  const { data, mutate } = useSWR<{ event: EventItem; media: MediaItem[] }>(eventId ? `events/${eventId}` : null, {
+  // Once an event is deleted its panel stops asking the server about it.
+  const [gone, setGone] = React.useState<string | null>(null);
+  const { data, mutate } = useSWR<{ event: EventItem; media: MediaItem[] }>(eventId && eventId !== gone ? `events/${eventId}` : null, {
     // Keep watching while files are on their way to the server or to Drive.
-    refreshInterval: (latest) => (uploading || latest?.event.drive_state === "pending" ? 3000 : 0),
+    refreshInterval: (latest) => (uploading || latest?.event.drive_state === "pending" || latest?.event.calendar_state === "pending" ? 3000 : 0),
   });
   const [draft, setDraft] = React.useState<Partial<Record<TextField, string>>>({});
   const [saving, setSaving] = React.useState(false);
@@ -79,6 +125,11 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
   const fileInput = React.useRef<HTMLInputElement>(null);
 
   React.useEffect(() => setDraft({}), [eventId]);
+  // The lists are reloaded only after the panel has let go of the deleted event.
+  React.useEffect(() => {
+    if (gone) void refresh("events", "overview", "knowledge/summary");
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gone]);
 
   const event = data?.event;
   const media = data?.media ?? [];
@@ -284,6 +335,7 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
               ) : (
                 <DriveCopy event={event} onRetry={retryCopy} />
               )}
+              <CalendarEntry event={event} calendar={school?.calendar_id ? (school.calendar_name ?? "the school's calendar") : null} onRetry={retryCopy} />
             </section>
 
             <section
@@ -349,7 +401,7 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
           const done = await attempt(() => api(`events/${event.id}`, { method: "DELETE" }));
           if (done) {
             toast.success("Event deleted");
-            void refresh("events", "overview", "knowledge/summary");
+            setGone(event.id);
             onClose();
           }
         }}

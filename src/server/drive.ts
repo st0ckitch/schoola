@@ -11,8 +11,11 @@ const AUTH_URL = process.env.SCHOLA_GOOGLE_AUTH_URL || "https://accounts.google.
 // A service account only ever reaches what is shared with it, so it asks for full Drive access
 // to read the linked folder and write into it. A signed-in Google account is asked for the
 // narrowest scope there is: files and folders this app created itself.
-const SCOPE_SERVICE = "https://www.googleapis.com/auth/drive";
-const SCOPE_GOOGLE = "https://www.googleapis.com/auth/drive.file";
+// Both also ask to add events to calendars, and the Google account to list its calendars so
+// one can be picked by name. A person may untick those on Google's page; Drive still works.
+const CALENDAR_EVENTS = "https://www.googleapis.com/auth/calendar.events";
+const SCOPE_SERVICE = `https://www.googleapis.com/auth/drive ${CALENDAR_EVENTS}`;
+const SCOPE_GOOGLE = `https://www.googleapis.com/auth/drive.file ${CALENDAR_EVENTS} https://www.googleapis.com/auth/calendar.calendarlist.readonly`;
 
 export const FOLDER_MIME = "application/vnd.google-apps.folder";
 export const GDOC_MIME = "application/vnd.google-apps.document";
@@ -90,7 +93,16 @@ async function googleToken(): Promise<string> {
   return cached.token;
 }
 
-async function accessToken(): Promise<string> {
+/** Whether the current connection may write to Google Calendar. */
+export function calendarGranted(): boolean {
+  const mode = driveMode();
+  if (mode === "service") return true;
+  if (mode === "google") return (googleConnection()?.scopes ?? "").includes(CALENDAR_EVENTS);
+  return false;
+}
+
+/** A current access token for the connection in use, for Google APIs beyond Drive. */
+export async function accessToken(): Promise<string> {
   if (driveMode() === "google") return googleToken();
   const account = serviceAccount();
   if (!account) throw new DriveError("Google Drive is not connected yet. Connect it in Settings → Google Drive.", 401, "auth");
@@ -409,9 +421,12 @@ export async function oauthConnect(code: string, redirectUri: string): Promise<{
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({ grant_type: "authorization_code", code, client_id: client.client_id, client_secret: client.client_secret, redirect_uri: redirectUri }),
   });
-  const body = (await response.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; error?: string; error_description?: string };
+  const body = (await response.json().catch(() => ({}))) as { access_token?: string; refresh_token?: string; expires_in?: number; scope?: string; error?: string; error_description?: string };
   if (!response.ok || !body.access_token) {
     throw new DriveError(`Google did not complete the sign-in: ${body.error_description ?? body.error ?? response.statusText}`, response.status, "auth");
+  }
+  if (body.scope && !body.scope.includes("drive.file")) {
+    throw new DriveError("Drive access was not ticked on Google's page, so nothing could be saved there. Connect again and leave Drive ticked.", 400, "auth");
   }
   if (!body.refresh_token) {
     throw new DriveError("Google did not return a long-lived sign-in. Remove this app under myaccount.google.com → Security → Third-party access, then connect again.", 400, "auth");
@@ -423,7 +438,7 @@ export async function oauthConnect(code: string, redirectUri: string): Promise<{
   } catch {
     // The address is only for display.
   }
-  setSecret("google_oauth_token", JSON.stringify({ refresh_token: body.refresh_token, email, connected_at: now() }));
+  setSecret("google_oauth_token", JSON.stringify({ refresh_token: body.refresh_token, email, scopes: body.scope ?? SCOPE_GOOGLE, connected_at: now() }));
   cached = null;
   return { email };
 }

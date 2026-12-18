@@ -11,7 +11,7 @@ import { setSecret } from "./settings";
 
 export const RESET_SCOPES = {
   events: "Events and their photos and videos",
-  drive: "The Google Drive connection and everything imported from it",
+  drive: "The Google connection (Drive and Calendar) and everything imported from Drive",
   generated: "Post ideas, generated posts, visuals and briefs",
   history: "The history log, usage figures and brain conversations",
   examples: "Post examples and the learned style guide",
@@ -91,7 +91,9 @@ export async function resetData(scopes: ResetScope[], actor: Pick<User, "id" | "
         run("UPDATE events SET drive_folder_id = NULL, drive_url = NULL, drive_path = NULL, drive_doc_id = NULL, drive_doc_text = NULL, drive_state = NULL, drive_error = NULL, drive_synced_at = NULL, synced_at = NULL");
         run("UPDATE media SET drive_file_id = NULL, drive_url = NULL, drive_state = NULL, drive_error = NULL");
       }
-      run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0, last_sync_at = NULL, last_sync_status = NULL");
+      run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0, last_sync_at = NULL, last_sync_status = NULL, calendar_id = NULL, calendar_name = NULL");
+      // Entries already in Google Calendar stay there; the workspace just lets go of them.
+      run("UPDATE events SET calendar_id = NULL, calendar_event_id = NULL, calendar_url = NULL, calendar_state = NULL, calendar_error = NULL");
     }
     if (wanted.has("generated")) {
       removed.posts = count("posts");

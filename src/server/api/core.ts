@@ -8,7 +8,8 @@ import { all, find, get, insert, list, remove, run, update } from "../db";
 import * as drive from "../drive";
 import { HttpError, badRequest, notFound, oneOf, publicOrigin, route } from "../http";
 import { activeJobs, describeError, getJob, recentJobs } from "../jobs";
-import { mirrorStatus, queueMissingCopies } from "../mirror";
+import { listCalendars } from "../calendar";
+import { mirrorStatus, queueMissingCopies, queueSchoolCalendar } from "../mirror";
 import { uploadPath } from "../paths";
 import { startBrandExtraction, startVoiceLearning } from "../pipeline";
 import { RESET_SCOPES, type ResetScope, deleteBackups, listBackups, resetData } from "../reset";
@@ -62,6 +63,14 @@ route("PATCH", "schools/:id", async (ctx) => {
       patch.last_sync_status = null;
     }
   }
+  let calendarChanged = false;
+  if ("calendar_id" in body) {
+    if (ctx.user.role !== "admin") throw new HttpError(403, "Only workspace admins can choose the calendar");
+    const value = typeof body.calendar_id === "string" ? body.calendar_id.trim().slice(0, 300) : "";
+    patch.calendar_id = value || null;
+    patch.calendar_name = value && typeof body.calendar_name === "string" ? body.calendar_name.trim().slice(0, 200) || null : null;
+    calendarChanged = (school.calendar_id ?? null) !== patch.calendar_id;
+  }
   if (typeof patch.name === "string" && !patch.name.trim()) throw badRequest("The school needs a name");
   if ("languages" in patch) {
     // The first language is the default for new content; only the two the schools publish in count.
@@ -78,6 +87,8 @@ route("PATCH", "schools/:id", async (ctx) => {
   }
   if (typeof patch.voice_profile === "string") patch.voice_profile = patch.voice_profile.trim() || null;
   update("schools", school.id, { ...patch, updated_at: now() });
+  // Entries move with the choice: into the new calendar, out of the old one.
+  if (calendarChanged) queueSchoolCalendar(school.id);
   const changed = Object.keys(patch).filter((key) => !key.startsWith("last_sync"));
   if (changed.length) {
     logActivity({ user: ctx.user, school_id: school.id, type: "settings.school", entity: "school", entity_id: school.id, title: `Updated the ${school.short_name} profile`, detail: changed.join(", ").replace(/_/g, " ") });
@@ -319,8 +330,37 @@ route("GET", "drive/status", (ctx) => ({
     waiting: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND drive_state = 'pending'", school.id)?.n ?? 0,
     failed: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND drive_state = 'error'", school.id)?.n ?? 0,
   })),
+  calendar: {
+    granted: drive.calendarGranted(),
+    schools: schools().map((school) => ({
+      id: school.id,
+      calendar_id: school.calendar_id,
+      calendar_name: school.calendar_name,
+      entries: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND calendar_state = 'synced'", school.id)?.n ?? 0,
+      waiting: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND calendar_state = 'pending'", school.id)?.n ?? 0,
+      failed: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND calendar_state = 'error'", school.id)?.n ?? 0,
+      error: get<{ calendar_error: string | null }>("SELECT calendar_error FROM events WHERE school_id = ? AND calendar_state = 'error' ORDER BY updated_at DESC LIMIT 1", school.id)?.calendar_error ?? null,
+      undated: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE school_id = ? AND source = 'manual' AND archived = 0 AND starts_on IS NULL", school.id)?.n ?? 0,
+    })),
+  },
   running: activeJobs("drive.sync"),
 }));
+
+/** Calendars the connected Google account can add events to, for choosing one by name. */
+route(
+  "GET",
+  "calendar/list",
+  async () => {
+    if (!drive.driveConfigured()) return { calendars: [], error: "Google is not connected yet." };
+    if (!drive.calendarGranted()) return { calendars: [], error: "Calendar access was not given when the Google account was connected." };
+    try {
+      return { calendars: await listCalendars(), error: null };
+    } catch (error) {
+      return { calendars: [], error: describeError(error) };
+    }
+  },
+  { admin: true },
+);
 
 // Connecting a Google account: the browser goes to Google, the person agrees, and Google sends
 // them back to the callback with a one-time code.

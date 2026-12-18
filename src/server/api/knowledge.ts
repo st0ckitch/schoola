@@ -3,6 +3,7 @@ import { logActivity } from "../activity";
 import { all, find, get, insert, list, remove, update } from "../db";
 import { HttpError, badRequest, notFound, oneOf, requireString, route } from "../http";
 import { mediaForEvent, mediaRow, originalResponse, present, thumbResponse } from "../media";
+import { calendarFor, dropCalendarEntry } from "../calendar";
 import { mirrorStatus, queueCopy, queueMissingCopies, trashCopy } from "../mirror";
 import { startAnalysis, startExampleReading } from "../pipeline";
 import { getSettings } from "../settings";
@@ -110,7 +111,7 @@ route("PATCH", "events/:id", async (ctx) => {
     logActivity({ user: ctx.user, school_id: event.school_id, type: "event.updated", entity: "event", entity_id: event.id, title: `Updated event “${(patch.title as string) ?? event.title}”`, detail: Object.keys(patch).filter((key) => key !== "locked").join(", ").replace(/_/g, " ") });
   }
   // The Drive copy of an event made here follows its name, date and description.
-  if (event.source === "manual" && Object.keys(patch).some((key) => LOCKABLE.includes(key) || key === "highlight")) queueCopy(event.id);
+  if (event.source === "manual" && Object.keys(patch).some((key) => LOCKABLE.includes(key) || key === "highlight" || key === "archived")) queueCopy(event.id);
   return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, event.id)[0];
 });
 
@@ -123,8 +124,9 @@ route("DELETE", "events/:id", (ctx) => {
   }
   remove("events", event.id);
   // An event made here takes its Drive folder with it (to Drive's bin, where it can be restored);
-  // otherwise the next sync would bring the event straight back.
+  // otherwise the next sync would bring the event straight back. Its calendar entry goes too.
   if (event.source === "manual" && event.drive_folder_id) void trashCopy(event.drive_folder_id);
+  void dropCalendarEntry(event as never);
   logActivity({ user: ctx.user, school_id: event.school_id, type: "event.deleted", title: `Deleted event “${event.title}”` });
   return { ok: true };
 });
@@ -132,8 +134,10 @@ route("DELETE", "events/:id", (ctx) => {
 route("POST", "events/:id/copy-to-drive", (ctx) => {
   const event = find<EventItem>("events", ctx.params.id);
   if (!event) throw notFound("Event not found");
-  const status = mirrorStatus();
-  if (!status.on) throw badRequest(status.reason ?? "Copying to Drive is off");
+  const school = find<School>("schools", event.school_id);
+  const copy = mirrorStatus();
+  const calendar = school ? calendarFor(school) : { on: false, reason: null };
+  if (!copy.on && !calendar.on) throw badRequest(calendar.reason ?? copy.reason ?? "Copying to Drive is off");
   queueCopy(event.id);
   return list<EventItem>("events", `${EVENT_SELECT} WHERE e.id = ?`, event.id)[0];
 });
@@ -161,7 +165,7 @@ route("POST", "events/:id/media", async (ctx) => {
     created.push(present(mediaRow(id)!));
   }
   logActivity({ user: ctx.user, school_id: event.school_id, type: "media.uploaded", entity: "event", entity_id: event.id, title: `Uploaded ${created.length} file${created.length === 1 ? "" : "s"} to “${event.title}”` });
-  queueCopy(event.id);
+  queueCopy(event.id, "files");
   return created;
 });
 
@@ -195,7 +199,7 @@ route("POST", "uploads/:id/complete", async (ctx) => {
   }
   const mediaId = await finishUpload(upload);
   logActivity({ user: ctx.user, school_id: event.school_id, type: "media.uploaded", entity: "event", entity_id: event.id, title: `Uploaded “${upload.name}” to “${event.title}”` });
-  queueCopy(event.id);
+  queueCopy(event.id, "files");
   return present(mediaRow(mediaId)!);
 });
 

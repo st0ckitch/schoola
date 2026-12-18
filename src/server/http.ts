@@ -115,6 +115,8 @@ export async function dispatch(req: Request, segments: string[]): Promise<Respon
       const user = currentUser(req) ?? automationUser(req);
       if (!candidate.options.public && !user) throw new HttpError(401, "Please sign in", "unauthenticated");
       if (candidate.options.admin && user?.role !== "admin") throw new HttpError(403, "Only workspace admins can do this");
+      // Remembered so background work (calendar entries) can link back to the workspace.
+      if (user) (globalThis as unknown as { __scholaOrigin?: string }).__scholaOrigin = publicOrigin(req);
       // State-changing requests must come from our own pages.
       if (req.method !== "GET") {
         const origin = req.headers.get("origin");

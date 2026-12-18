@@ -25,7 +25,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
   },
   effort: { planner: "high", visual: "high", brief: "high", brain: "medium" },
   planner: { postsPerWeek: 5, defaultPlatforms: ["instagram", "facebook", "linkedin"] },
-  drive: { syncMinutes: 30, aiExtract: true, autoAnalyzeImages: false, mirror: true, importEvents: true },
+  drive: { syncMinutes: 30, aiExtract: true, autoAnalyzeImages: false, mirror: true, importEvents: false },
   refusalFallback: true,
 };
 
@@ -172,13 +172,15 @@ export function oauthClient(): { client_id: string; client_secret: string } | nu
 export interface GoogleConnection {
   refresh_token: string;
   email: string | null;
+  /** The permissions the person agreed to on Google's page, space separated. */
+  scopes: string;
   connected_at: string;
 }
 
 /** The Google account someone connected for saving files to Drive, if any. */
 export function googleConnection(): GoogleConnection | null {
   const parsed = parseJSON<Partial<GoogleConnection> | null>(getSecret("google_oauth_token"), null);
-  return parsed?.refresh_token ? { refresh_token: parsed.refresh_token, email: parsed.email ?? null, connected_at: parsed.connected_at ?? "" } : null;
+  return parsed?.refresh_token ? { refresh_token: parsed.refresh_token, email: parsed.email ?? null, scopes: parsed.scopes ?? "", connected_at: parsed.connected_at ?? "" } : null;
 }
 
 export function providerStatus(): ProviderStatus {
@@ -197,6 +199,7 @@ export function providerStatus(): ProviderStatus {
       email: serviceAccount()?.client_email ?? null,
       mode: connected ? "google" : service.set ? "service" : null,
       google: { clientSet, connected, email: connected ? google!.email : null },
+      calendar: connected ? google!.scopes.includes("calendar.events") : service.set,
     },
   };
 }

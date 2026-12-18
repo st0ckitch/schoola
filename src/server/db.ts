@@ -338,6 +338,16 @@ const MIGRATIONS: string[] = [
     created_at TEXT NOT NULL
   );
   `,
+  // 3: each school's Google Calendar, and the calendar entry of each event made here.
+  `
+  ALTER TABLE schools ADD COLUMN calendar_id TEXT;
+  ALTER TABLE schools ADD COLUMN calendar_name TEXT;
+  ALTER TABLE events ADD COLUMN calendar_id TEXT;
+  ALTER TABLE events ADD COLUMN calendar_event_id TEXT;
+  ALTER TABLE events ADD COLUMN calendar_url TEXT;
+  ALTER TABLE events ADD COLUMN calendar_state TEXT;
+  ALTER TABLE events ADD COLUMN calendar_error TEXT;
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
