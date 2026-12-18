@@ -3,11 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
-    "dev": "next dev",
-    "build": "next build",
+    "dev": "node scripts/build-fonts.mjs --if-missing && next dev",
+    "build": "node scripts/build-fonts.mjs && next build",
     "start": "next start",
     "fonts": "node scripts/build-fonts.mjs",
-    "postinstall": "node scripts/build-fonts.mjs",
     "typecheck": "tsc --noEmit",
     "mock": "node scripts/dev/mock-services.mjs",
     "fixtures": "node scripts/dev/make-fixtures.mjs"

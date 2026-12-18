@@ -93,7 +93,7 @@ src/server/              server code
   sync.ts, drive.ts      Google Drive reading
   pipeline.ts            background jobs: generation, planning, analysis
   db.ts, seed.ts         SQLite schema and first-run content
-scripts/build-fonts.mjs  copies the brand fonts into /public (runs on install)
+scripts/build-fonts.mjs  copies the brand fonts into /public (runs with dev and build)
 scripts/dev/             stand-ins for Claude, Gemini and Drive, for development without keys
 ```
 

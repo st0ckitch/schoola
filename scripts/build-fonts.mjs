@@ -1,6 +1,7 @@
 // Copies the brand font files used inside generated visuals into /public so they are
 // served from the same origin (needed for pixel-exact PNG export), and writes the catalog
-// the app reads. Runs on postinstall and before every build.
+// the app reads. `npm run build` runs it every time; `npm run dev` runs it with
+// --if-missing, which only does the work when the fonts are not there yet.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -51,8 +52,13 @@ const subsetOf = (file, id) => {
   return m ? m[1] : null;
 };
 
+if (process.argv.includes("--if-missing") && fs.existsSync(outDir) && fs.readdirSync(outDir).length > 0) {
+  process.exit(0);
+}
+
 fs.rmSync(outDir, { recursive: true, force: true });
 fs.mkdirSync(outDir, { recursive: true });
+fs.mkdirSync(path.join(root, "src", "lib"), { recursive: true });
 
 const catalog = [];
 for (const font of FONTS) {
