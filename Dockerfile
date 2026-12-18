@@ -19,7 +19,7 @@ COPY --from=build /app/next.config.mjs ./next.config.mjs
 COPY --from=build /app/node_modules ./node_modules
 COPY --from=build /app/.next ./.next
 COPY --from=build /app/public ./public
-# Mount a persistent volume here: the database, uploads and caches all live under /data.
-VOLUME /data
+# The database, uploads and caches all live under /data: mount a persistent volume there.
+# (No VOLUME instruction on purpose: Railway rejects it and manages the mount itself.)
 EXPOSE 3000
 CMD ["npm", "start"]
