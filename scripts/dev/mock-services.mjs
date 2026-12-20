@@ -718,6 +718,7 @@ function answerClaude(body) {
     if (props.instagram) return JSON.stringify(copy(user));
     if (props.is_post) return JSON.stringify(screenshot(body));
     if (props.issued_on) return JSON.stringify(listedEvents());
+    if (props.sorted) return JSON.stringify(sortedEntries(user));
     return "{}";
   }
   if (user.includes('<visual index="N"')) return visuals(user);
@@ -732,6 +733,11 @@ function answerClaude(body) {
 const today = () => new Date().toISOString().slice(0, 10);
 const compact = (date) => date.replace(/-/g, "");
 const feedControl = { drop: new Set(), rename: new Map(), closed: false, issue: 1 };
+const nextMonday = (date) => {
+  const d = new Date(`${date}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + ((8 - d.getUTCDay()) % 7));
+  return d.toISOString().slice(0, 10);
+};
 
 /** What Claude "reads" in a newsletter's list of upcoming events. */
 function listedEvents() {
@@ -754,6 +760,23 @@ function listedEvents() {
   return { issued_on: t, events };
 }
 
+/** How the brain "sorts" calendar entries: by a few telling words in the title. */
+function sortedEntries(user) {
+  const sorted = [];
+  for (const line of user.split("\n")) {
+    const match = line.match(/^\[(e\d+)\] [^·]+· ([^·]+)/);
+    if (!match) continue;
+    const title = match[2].trim();
+    const internal = /observation|edupage|behaviour -|duty rota|data drop|test z/i.test(title);
+    const date = /holiday|break|last day|term|exam|independence|new year|parent meeting|reports/i.test(title);
+    const big = /show|concert|open day|sports day|graduation|festival|talent|competition/i.test(title);
+    const category = internal ? "Admin" : /holiday|break|independence|new year/i.test(title) ? "Holiday" : /exam/i.test(title) ? "Exams" : /trip/i.test(title) ? "Trip" : /competition/i.test(title) ? "Competition" : big ? "Show" : date ? "Term dates" : "Event";
+    const highlight = !internal && !date && big;
+    sorted.push({ key: match[1], kind: internal ? "internal" : date ? "date" : "event", category, highlight, reason: highlight ? `“${title}” brings families in and gives strong pictures.` : "" });
+  }
+  return { sorted };
+}
+
 function vevent(lines) {
   return ["BEGIN:VEVENT", ...lines, "END:VEVENT"].join("\r\n");
 }
@@ -774,6 +797,14 @@ function schoolFeed(school) {
     ["Autumn Fair", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, -60))}`, `UID:${school}-autumn@google.com`, "SUMMARY:Autumn Fair"])],
     ["Cancelled Trip", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 12))}`, `UID:${school}-trip@google.com`, "STATUS:CANCELLED", "SUMMARY:Cancelled Trip"])],
     ["Open Day", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, 30))}T110000`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, 30))}T140000`, `UID:${school}-openday@google.com`, "SUMMARY:Open Day", "LOCATION:Campus"])],
+    // The way real school calendars are kept: staff-only entries, one entry per programme,
+    // a break entered day by day, and a timetable system's half-day markers.
+    ["Official Observation Cycle 2", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 8))}`, `UID:${school}-observation@google.com`, "SUMMARY:Official Observation Cycle 2", "DESCRIPTION:პროგრამა: Secondary"])],
+    ...[9, 10].map((n) => ["Downloads of reports from Edupage", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, n))}`, `UID:${school}-edupage${n}@google.com`, "SUMMARY:Downloads of reports from Edupage", "DESCRIPTION:პროგრამა: Secondary"])]),
+    ...["DP", "Secondary", "Georgian Programme"].map((programme, index) => ["Maths Competition", vevent([`DTSTART;VALUE=DATE:${compact(addDays(t, 40))}`, `UID:${school}-maths${index}@google.com`, "SUMMARY:Maths Competition", `DESCRIPTION:პროგრამა: ${programme}`])]),
+    ...[0, 1, 2, 3, 4, 7].map((n) => ["Half Term Break", vevent([`DTSTART;VALUE=DATE:${compact(addDays(nextMonday(addDays(t, 60)), n))}`, `UID:${school}-halfterm${n}@google.com`, "SUMMARY:Half Term Break", "DESCRIPTION:პროგრამა: Foundation"])]),
+    ["AMHOLIDAY", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, 25))}T083000`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, 25))}T132800`, "UID:Event-101", "SUMMARY:AMHOLIDAY", "LOCATION:Unknown Location"])],
+    ["AMHOLIDAY", vevent([`DTSTART;TZID=Asia/Tbilisi:${compact(addDays(t, 25))}T132900`, `DTEND;TZID=Asia/Tbilisi:${compact(addDays(t, 25))}T162900`, "UID:Event-102", "SUMMARY:PMHOLIDAY"])],
   ];
   const body = entries
     .filter(([name]) => !feedControl.drop.has(name))

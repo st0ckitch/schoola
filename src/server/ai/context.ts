@@ -36,12 +36,14 @@ function eventLine(event: EventItem, counts: { images: number; videos: number })
       ? `${event.starts_on} to ${event.ends_on}`
       : event.starts_on
     : "date not set";
-  let text = `- [${event.id}] ${date} · ${event.title}${event.highlight ? " · HIGHLIGHT" : ""}\n`;
+  let text = `- [${event.id}] ${date} · ${event.title}${event.category ? ` (${event.category})` : ""}${event.audience ? ` · for ${clip(event.audience, 80)}` : ""}${event.highlight ? " · HIGHLIGHT" : ""}\n`;
   if (event.purpose) text += `  Purpose: ${clip(event.purpose, 400)}\n`;
   const details = event.description || event.ai_summary;
   if (details) text += `  Details: ${clip(details, 500)}\n`;
   if (event.location || event.time_text) text += `  Where/when: ${[event.location, event.time_text].filter(Boolean).join(", ")}\n`;
-  text += `  Media on file: ${counts.images} photos, ${counts.videos} videos\n`;
+  // A date fetched from a calendar with nothing on file yet stays short: there can be many.
+  const bare = event.source !== "manual" && event.source !== "drive" && !counts.images && !counts.videos;
+  if (!bare) text += `  Media on file: ${counts.images} photos, ${counts.videos} videos\n`;
   return text;
 }
 
@@ -130,6 +132,7 @@ export function schoolKnowledge(schoolId: string): string {
   const events = [...recent, ...upcoming];
   text += `\n## Events calendar\n`;
   if (!events.length) text += "No events are on file yet.\n";
+  else text += "A type in brackets such as (Holiday), (Exams) or (Term dates) marks a date to plan around, not an occasion to post about. An entry without a “Media on file” line has no photos or videos yet.\n";
   for (const event of events) text += eventLine(event, mediaCounts(event.id));
   return text;
 }

@@ -365,3 +365,60 @@ Rules:
     events: found.events.filter((event) => event.title.trim() && isDate(event.starts_on)).map((event) => ({ ...event, title: event.title.trim(), ends_on: isDate(event.ends_on) && event.ends_on! > event.starts_on ? event.ends_on : null })),
   };
 }
+
+// ---- Sorting what a calendar holds ---------------------------------------------------
+
+const SortedEntries = z.object({
+  sorted: z.array(
+    z.object({
+      key: z.string().describe("The entry's key exactly as given, e.g. e12"),
+      kind: z.enum(["event", "date", "internal"]),
+      category: z.string().describe("One or two words in English: Holiday, Exams, Trip, Show, Concert, Sports, Competition, Fair, Assembly, Parents, Ceremony, Celebration, Community, Admin"),
+      highlight: z.boolean().describe("True only for the few events that deserve a social media campaign"),
+      reason: z.string().describe("When highlight is true, one short sentence saying why. Otherwise an empty string"),
+    }),
+  ),
+});
+export type SortedEntry = z.infer<typeof SortedEntries>["sorted"][number];
+
+/**
+ * A school calendar is kept for everyone who runs the school. This sorts its entries for the
+ * marketing team: which are events, which are just dates to know, and which only concern staff.
+ */
+export async function sortCalendarEntries(input: { school: School; calendar: string; entries: { key: string; title: string; starts_on: string; ends_on: string | null; time_text: string | null; audience: string | null; location: string | null }[] }): Promise<Map<string, SortedEntry>> {
+  const settings = getSettings();
+  const out = new Map<string, SortedEntry>();
+  for (let start = 0; start < input.entries.length; start += 120) {
+    const batch = input.entries.slice(start, start + 120);
+    const lines = batch.map((entry) => `[${entry.key}] ${entry.starts_on}${entry.ends_on ? ` to ${entry.ends_on}` : ""}${entry.time_text ? ` ${entry.time_text}` : ""} · ${clip(entry.title, 160)}${entry.audience ? ` · for ${clip(entry.audience, 80)}` : ""}${entry.location ? ` · at ${clip(entry.location, 60)}` : ""}`);
+    const found = await claudeJSON({
+      task: "extract",
+      system: roleFor(settings.workspaceName),
+      schema: SortedEntries,
+      maxTokens: 16_000,
+      effort: "low",
+      messages: [
+        {
+          role: "user",
+          content: `These entries were fetched from “${input.calendar}”, a calendar of ${input.school.name} (${input.school.short_name}). The marketing team plans the school's social media from them. Sort each entry.
+
+kind:
+- "event": something pupils, families or visitors take part in, or that the school would be glad to show: shows and concerts, trips, sports days and matches, fairs, competitions, festivals and themed days, celebrations, themed assemblies, open days, graduations.
+- "date": a date families need to know that is not an occasion in itself: holidays and breaks, the start or end of a term, exam periods, report days, parent meetings.
+- "internal": something only staff need: duty rotas, lesson observations, deadlines for teachers, entering or downloading data, meetings of staff, tests of the calendar, and entries that are fragments or too unclear to tell.
+
+category: one or two words in English.
+highlight: true only for events that deserve a campaign: a show, a graduation, a big competition, a festival, an open day. About one entry in eight at most; never a "date" or an "internal" entry.
+reason: for highlights, one short sentence on why it is worth a campaign. Otherwise an empty string.
+
+Judge from the title, dates and audience alone, and add nothing that is not there. Titles may be in Georgian or in English. Return one result per entry, with its key.
+
+Entries:
+${lines.join("\n")}`,
+        },
+      ],
+    });
+    for (const item of found.sorted) if (batch.some((entry) => entry.key === item.key)) out.set(item.key, item);
+  }
+  return out;
+}

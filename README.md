@@ -74,7 +74,9 @@ Events that already live somewhere else are fetched by the platform itself, per 
 - **Google Calendar.** A calendar chosen by name from the connected Google account, including ones it can only read.
 - **Newsletter or page.** The page where newsletters are published, one newsletter (PDF), or a page that lists upcoming events. Claude reads the list of upcoming events from the newest newsletter; a new one is read when it appears.
 
-Calendars are read every half hour, newsletter pages every six hours. Entries that repeat every day or week (meetings, clubs) are left out unless asked for. Fields edited in the platform are kept, an event deleted in the platform stays deleted (it can be brought back from the source's menu), and an event that someone has worked on is never removed when the calendar drops it. A newsletter file or a screenshot of a calendar can also be read once by hand: **Knowledge Base → Add event → Read events from a file**.
+Calendars are read every half hour, newsletter pages every six hours. Entries that repeat every day or week (meetings, clubs) are left out unless asked for.
+
+School calendars are kept for the people who run the school, so what comes in is tidied first: a break entered once per day becomes one event with a date range, a date entered once per programme becomes one event for all of them, a timetable system's morning and afternoon "holiday" markers become a day off, and meeting links and dial-in codes are dropped from descriptions. With Claude connected, the brain then sorts the new entries: what only staff need (duty rotas, report deadlines) is left out and can be brought in from the source's menu, each event gets a type, and the few that deserve a campaign are suggested for highlighting. Fields edited in the platform are kept, an event deleted in the platform stays deleted (it can be brought back from the source's menu), and an event that someone has worked on is never removed when the calendar drops it. A newsletter file or a screenshot of a calendar can also be read once by hand: **Knowledge Base → Add event → Read events from a file**.
 
 ### Events put into Google Calendar
 
@@ -123,6 +125,7 @@ src/server/              server code
   mirror.ts, sync.ts     copying events to Drive, and bringing Drive folders in
   calendar.ts            putting events into Google Calendar
   feeds.ts, ics.ts       fetching events from calendars and newsletters; reading calendar data
+  tidy.ts                merging calendar entries that are really one event
   remote.ts              reading a pasted web address safely
   uploads.ts, reset.ts   uploads in pieces; clearing data with a safety copy
   pipeline.ts            background jobs: generation, planning, analysis

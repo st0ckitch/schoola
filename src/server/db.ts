@@ -374,6 +374,7 @@ const MIGRATIONS: string[] = [
     source_id TEXT NOT NULL,
     external_id TEXT NOT NULL,
     title TEXT,
+    reason TEXT NOT NULL DEFAULT 'deleted',
     created_at TEXT NOT NULL,
     PRIMARY KEY (source_id, external_id)
   );

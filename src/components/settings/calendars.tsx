@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, CalendarPlus, Check, FileText, Link2, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, RotateCcw, Trash2, TriangleAlert, Undo2 } from "lucide-react";
+import { CalendarDays, CalendarPlus, Check, FileText, Link2, MoreHorizontal, Newspaper, Pause, Play, RefreshCw, RotateCcw, Sparkles, Trash2, TriangleAlert, Undo2, Users } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import { toast } from "sonner";
@@ -49,7 +49,7 @@ const B = ({ children }: { children: React.ReactNode }) => <span className="font
 function summary(result: FetchResult, name: string): string {
   if (result.unchanged) return `Nothing new in “${name}” since it was last read`;
   const parts = [result.added ? plural(result.added, "new event") : null, result.updated ? `${result.updated} updated` : null, result.removed ? `${result.removed} removed` : null].filter(Boolean);
-  return parts.length ? `“${name}”: ${parts.join(", ")}` : `“${name}” is up to date: ${plural(result.found, "event")}`;
+  return parts.length ? `“${name}”: ${parts.join(", ")}` : `“${name}” is up to date`;
 }
 
 /** Which Google Calendar a school's events are put into. */
@@ -206,7 +206,7 @@ function SourceRow({ source, school, canEdit, onChanged }: { source: EventSource
             {source.last_run_at ? <Check className="mt-px size-3.5 shrink-0 text-green-ink" /> : null}
             <span>
               {source.last_run_at ? `${plural(source.events, "event")} here · checked ${timeAgo(source.last_run_at)}` : "Not fetched yet"}
-              {source.stats.left_out && source.kind !== "page" && source.options.skipRoutine ? ` · weekly and daily repeats are left out` : ""}
+              {source.internal ? ` · ${plural(source.internal, "entry", "entries")} for staff only left out` : ""}
               {source.deleted ? ` · ${source.deleted} deleted by hand` : ""}
               {source.last_error ? ` · ${source.last_error}` : ""}
             </span>
@@ -227,6 +227,16 @@ function SourceRow({ source, school, canEdit, onChanged }: { source: EventSource
           {source.kind !== "page" ? (
             <MenuItem icon={<RotateCcw />} onSelect={() => change({ skipRoutine: !source.options.skipRoutine })}>
               {source.options.skipRoutine ? "Include weekly and daily repeats" : "Leave out weekly and daily repeats"}
+            </MenuItem>
+          ) : null}
+          {source.kind !== "page" && (source.internal || source.options.keepInternal) ? (
+            <MenuItem icon={<Users />} onSelect={() => change({ keepInternal: !source.options.keepInternal })}>
+              {source.options.keepInternal ? "Leave out entries meant for staff" : `Bring in the ${plural(source.internal, "entry", "entries")} meant for staff`}
+            </MenuItem>
+          ) : null}
+          {source.kind !== "page" ? (
+            <MenuItem icon={<Sparkles />} onSelect={() => change({ sort: !source.options.sort })}>
+              {source.options.sort ? "Stop the brain sorting new entries" : "Let the brain sort new entries"}
             </MenuItem>
           ) : null}
           {source.deleted ? (
@@ -305,8 +315,10 @@ function AddSource({ open, onClose, onAdded }: { open: boolean; onClose: () => v
   const [url, setUrl] = React.useState("");
   const [calendarId, setCalendarId] = React.useState("");
   const [skipRoutine, setSkipRoutine] = React.useState(true);
+  const [sort, setSort] = React.useState(true);
   const [busy, setBusy] = React.useState(false);
   const [problem, setProblem] = React.useState<string | null>(null);
+  const brain = boot.providers.claude.set;
   const { data: calendars } = useSWR<{ calendars: CalendarChoice[]; error: string | null }>(open && kind === "google" && googleReady ? "event-sources/google-calendars" : null, { revalidateOnFocus: false });
   React.useEffect(() => {
     if (!open) return;
@@ -315,6 +327,7 @@ function AddSource({ open, onClose, onAdded }: { open: boolean; onClose: () => v
     setUrl("");
     setCalendarId("");
     setSkipRoutine(true);
+    setSort(true);
     setProblem(null);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -326,7 +339,7 @@ function AddSource({ open, onClose, onAdded }: { open: boolean; onClose: () => v
     setProblem(null);
     const chosen = calendars?.calendars.find((item) => item.id === calendarId);
     const created = await attempt(
-      () => api<{ source: EventSource; job: Job }>("event-sources", { body: kind === "google" ? { school_id: schoolId, kind, calendar_id: calendarId, name: chosen?.name, skipRoutine } : { school_id: schoolId, kind, url, skipRoutine } }),
+      () => api<{ source: EventSource; job: Job }>("event-sources", { body: kind === "google" ? { school_id: schoolId, kind, calendar_id: calendarId, name: chosen?.name, skipRoutine, sort: sort && brain } : { school_id: schoolId, kind, url, skipRoutine, sort: sort && brain } }),
       setProblem,
     );
     setBusy(false);
@@ -436,12 +449,25 @@ function AddSource({ open, onClose, onAdded }: { open: boolean; onClose: () => v
         ) : null}
 
         {kind !== "page" ? (
-          <div className="flex items-center justify-between gap-6 rounded-2xl border border-line px-4 py-3">
-            <div>
-              <div className="text-[13.5px] font-medium">Leave out weekly and daily repeats</div>
-              <div className="text-[12.5px] text-muted">Meetings and clubs that repeat every week are routines, not events. Monthly and yearly entries are kept.</div>
+          <div className="divide-y divide-line rounded-2xl border border-line">
+            <div className="flex items-center justify-between gap-6 px-4 py-3">
+              <div>
+                <div className="text-[13.5px] font-medium">Let the brain sort the entries</div>
+                <div className="text-[12.5px] text-muted">
+                  {brain
+                    ? "It leaves out what only staff need (duty rotas, report deadlines), names the type of each event and suggests which ones deserve a campaign. Uses a little Claude credit when new entries appear."
+                    : "Needs Claude: add its key in Settings → AI models. Until then every entry is brought in as it is."}
+                </div>
+              </div>
+              <Switch checked={sort && brain} disabled={!brain} onCheckedChange={setSort} label="Let the brain sort the entries" />
             </div>
-            <Switch checked={skipRoutine} onCheckedChange={setSkipRoutine} label="Leave out weekly and daily repeats" />
+            <div className="flex items-center justify-between gap-6 px-4 py-3">
+              <div>
+                <div className="text-[13.5px] font-medium">Leave out weekly and daily repeats</div>
+                <div className="text-[12.5px] text-muted">Meetings and clubs that repeat every week are routines, not events. Monthly and yearly entries are kept.</div>
+              </div>
+              <Switch checked={skipRoutine} onCheckedChange={setSkipRoutine} label="Leave out weekly and daily repeats" />
+            </div>
           </div>
         ) : null}
 
@@ -460,7 +486,7 @@ function SourcesCard() {
     <Card className="p-6">
       <SectionTitle
         title="Events fetched for you"
-        hint="Events that already live in a calendar or in the school newsletter are fetched by themselves, every half hour for calendars, and kept up to date. What you change or delete here stays as you left it."
+        hint="Events that already live in a calendar or in the school newsletter are fetched by themselves, every half hour for calendars, and kept up to date. A break entered day by day, or a date entered once per programme, becomes one event. What you change or delete here stays as you left it."
         action={
           isAdmin ? (
             <Button variant="primary" icon={<CalendarPlus />} onClick={() => setAdding(true)}>

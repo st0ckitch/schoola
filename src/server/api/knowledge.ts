@@ -57,6 +57,7 @@ route("GET", "events", (ctx) => {
     params.push(today);
   }
   if (ctx.query.get("highlight")) where.push("e.highlight = 1");
+  if (ctx.query.get("suggested")) where.push("e.suggest_highlight = 1 AND e.highlight = 0");
   const q = ctx.query.get("q")?.trim();
   if (q) {
     where.push("(e.title LIKE ? OR e.purpose LIKE ? OR e.description LIKE ? OR e.category LIKE ?)");

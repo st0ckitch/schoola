@@ -39,7 +39,7 @@ route(
     const body = await ctx.json();
     const kind = oneOf(body.kind, ["ical", "google", "page"] as const, "Kind of source");
     try {
-      const source = await createSource({ school_id: body.school_id, kind, url: typeof body.url === "string" ? body.url : undefined, calendar_id: typeof body.calendar_id === "string" ? body.calendar_id : undefined, name: typeof body.name === "string" ? body.name : undefined, skipRoutine: body.skipRoutine !== false }, ctx.user);
+      const source = await createSource({ school_id: body.school_id, kind, url: typeof body.url === "string" ? body.url : undefined, calendar_id: typeof body.calendar_id === "string" ? body.calendar_id : undefined, name: typeof body.name === "string" ? body.name : undefined, skipRoutine: body.skipRoutine !== false, sort: body.sort !== false }, ctx.user);
       // The first fetch starts straight away, so the events are there when the dialog closes.
       return { source, job: startSourceRun(source.id, ctx.user) };
     } catch (error) {
@@ -55,9 +55,9 @@ route(
   async (ctx) => {
     if (!sourceById(ctx.params.id)) throw notFound("Source not found");
     const body = await ctx.json();
-    const source = updateSource(ctx.params.id, { name: body.name, enabled: body.enabled, skipRoutine: body.skipRoutine });
-    // A changed rule about repeating entries shows its effect at once.
-    return { source, job: typeof body.skipRoutine === "boolean" || body.enabled === true ? startSourceRun(source.id, ctx.user) : null };
+    const source = updateSource(ctx.params.id, { name: body.name, enabled: body.enabled, skipRoutine: body.skipRoutine, sort: body.sort, keepInternal: body.keepInternal });
+    // A changed rule about what is left out shows its effect at once.
+    return { source, job: typeof body.skipRoutine === "boolean" || typeof body.keepInternal === "boolean" || body.enabled === true ? startSourceRun(source.id, ctx.user) : null };
   },
   { admin: true },
 );

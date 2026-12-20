@@ -188,10 +188,12 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
   const [when, setWhen] = React.useState<"upcoming" | "past" | "all">("upcoming");
   const [query, setQuery] = React.useState("");
   const [onlyHighlighted, setOnlyHighlighted] = React.useState(false);
+  const [onlySuggested, setOnlySuggested] = React.useState(false);
   const params = new URLSearchParams(schoolQuery);
   params.set("when", when);
   if (query.trim()) params.set("q", query.trim());
   if (onlyHighlighted) params.set("highlight", "1");
+  if (onlySuggested) params.set("suggested", "1");
   const key = `events?${params}`;
   const { data: events, mutate } = useSWR<EventItem[]>(key);
 
@@ -222,6 +224,14 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
         >
           <Star className="size-3.5" /> Highlighted
         </button>
+        <button
+          onClick={() => setOnlySuggested((value) => !value)}
+          aria-pressed={onlySuggested}
+          title="Events the brain suggests highlighting"
+          className={cn("inline-flex h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12.5px] font-medium transition-colors", onlySuggested ? "border-transparent bg-violet-wash text-violet-ink" : "border-line text-muted hover:text-ink")}
+        >
+          <Sparkles className="size-3.5" /> Suggested
+        </button>
         <div className="relative ml-auto w-full max-w-[260px]">
           <Search className="pointer-events-none absolute left-3.5 top-1/2 size-4 -translate-y-1/2 text-faint" />
           <Input value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Search events" className="h-[38px] rounded-full pl-10" />
@@ -236,8 +246,8 @@ function EventsTab({ onOpen }: { onOpen: (id: string) => void }) {
         </div>
       ) : !events.length ? (
         <Card>
-          <EmptyState icon={<Library />} title={query || onlyHighlighted ? "No events match" : when === "past" ? "No past events" : "No events yet"}>
-            {query || onlyHighlighted ? "Try a different search or clear the filter." : "Add your first event and drop in its photos and videos, or let the platform fetch events from the school calendar in Settings → Calendars. The brain plans and writes posts from what is here."}
+          <EmptyState icon={<Library />} title={query || onlyHighlighted || onlySuggested ? "No events match" : when === "past" ? "No past events" : "No events yet"}>
+            {query || onlyHighlighted || onlySuggested ? "Try a different search or clear the filter." : "Add your first event and drop in its photos and videos, or let the platform fetch events from the school calendar in Settings → Calendars. The brain plans and writes posts from what is here."}
           </EmptyState>
         </Card>
       ) : (

@@ -5,7 +5,7 @@ import crypto from "node:crypto";
 import type { EventItem, EventSource, EventSourceKind, Job, School, User } from "@/lib/types";
 import { plural } from "@/lib/format";
 import { logActivity } from "./activity";
-import { type ListedEvent, readListedEvents } from "./ai/understand";
+import { type ListedEvent, type SortedEntry, readListedEvents, sortCalendarEntries } from "./ai/understand";
 import { CalendarError, call as calendarCall } from "./calendar";
 import { all, find, get, insert, list, remove, run, update } from "./db";
 import * as drive from "./drive";
@@ -13,11 +13,14 @@ import { type CalendarEntry, type GoogleItem, expandEntries, fromGoogleItems, pa
 import { type JobContext, describeError, startJob } from "./jobs";
 import { RemoteError, fetchRemote, pageText } from "./remote";
 import { decrypt, encrypt, getSettings, providerStatus } from "./settings";
+import { tidyEntries } from "./tidy";
 import { addDays, clip, now, todayIn, uid } from "./util";
 
 /** How far back and ahead events are fetched, in days. */
 const BACK = 30;
 const AHEAD = 400;
+/** Entries are read from further back than they are kept, so that a break entered day by day keeps its first day (and so its identity) while it lasts. */
+const RUN_BACK = 150;
 /** Minutes between automatic fetches. Newsletters change rarely and cost a Claude call to read. */
 const EVERY: Record<EventSourceKind, number> = { ical: 30, google: 30, page: 360 };
 const MB = 1_048_576;
@@ -36,7 +39,7 @@ interface SourceRow {
   origin: string | null;
   address: string | null;
   calendar_id: string | null;
-  options: { skipRoutine?: boolean };
+  options: { skipRoutine?: boolean; sort?: boolean; keepInternal?: boolean };
   enabled: boolean;
   last_run_at: string | null;
   last_status: "ok" | "error" | null;
@@ -93,13 +96,14 @@ function present(row: SourceRow): EventSource {
     name: row.name,
     origin: row.origin,
     enabled: row.enabled,
-    options: { skipRoutine: row.options?.skipRoutine !== false },
+    options: { skipRoutine: row.options?.skipRoutine !== false, sort: row.options?.sort !== false, keepInternal: row.options?.keepInternal === true },
     last_run_at: row.last_run_at,
     last_status: row.last_status,
     last_error: row.last_error,
     stats: row.stats ?? {},
     events: get<{ n: number }>("SELECT COUNT(*) AS n FROM events WHERE import_source_id = ? AND archived = 0", row.id)?.n ?? 0,
-    deleted: get<{ n: number }>("SELECT COUNT(*) AS n FROM event_source_skips WHERE source_id = ?", row.id)?.n ?? 0,
+    deleted: get<{ n: number }>("SELECT COUNT(*) AS n FROM event_source_skips WHERE source_id = ? AND reason = 'deleted'", row.id)?.n ?? 0,
+    internal: get<{ n: number }>("SELECT COUNT(*) AS n FROM event_source_skips WHERE source_id = ? AND reason = 'internal'", row.id)?.n ?? 0,
     created_at: row.created_at,
   };
 }
@@ -194,22 +198,28 @@ interface Collected {
 
 function fetchWindow() {
   const today = todayIn(getSettings().timezone);
-  return { today, from: addDays(today, -BACK), to: addDays(today, AHEAD) };
+  return { today, from: addDays(today, -BACK), to: addDays(today, AHEAD), readFrom: addDays(today, -RUN_BACK) };
 }
 
+const externalId = (id: string) => id.replace(/@google\.com(?=$|_)/, "");
+
 function fromEntries(entries: CalendarEntry[], skipRoutine: boolean): { incoming: Incoming[]; routine: number; routineIds: string[] } {
+  const { from } = fetchWindow();
   const routineIds: string[] = [];
-  const incoming: Incoming[] = [];
+  const occasions: CalendarEntry[] = [];
   for (const entry of entries) {
     if (!entry.title) continue;
-    const externalId = entry.id.replace(/@google\.com(?=$|_)/, "");
     // Entries that repeat every day or week are routines (meetings, clubs), not occasions.
     if (skipRoutine && (entry.frequency === "DAILY" || entry.frequency === "WEEKLY")) {
-      routineIds.push(externalId);
+      if ((entry.endsOn ?? entry.startsOn) >= from) routineIds.push(externalId(entry.id));
       continue;
     }
-    incoming.push({ externalId, title: entry.title, startsOn: entry.startsOn, endsOn: entry.endsOn, timeText: entry.timeText, location: entry.location, description: entry.description, url: entry.url });
+    occasions.push(entry);
   }
+  // A break entered once per day, or a date entered once per programme, becomes one event.
+  const incoming = tidyEntries(occasions)
+    .filter((entry) => (entry.endsOn ?? entry.startsOn) >= from)
+    .map((entry) => ({ externalId: externalId(entry.id), title: entry.title, startsOn: entry.startsOn, endsOn: entry.endsOn, timeText: entry.timeText, location: entry.location, description: entry.description, audience: entry.audience, url: entry.url }));
   return { incoming, routine: routineIds.length, routineIds };
 }
 
@@ -232,15 +242,15 @@ async function readCalendarLink(row: SourceRow): Promise<Collected> {
   } catch {
     throw new SourceError("That address did not return calendar data.");
   }
-  const { from, to } = fetchWindow();
-  return { ...fromEntries(expandEntries(calendar.entries, { from, to }, zone), row.options?.skipRoutine !== false), calendarName: calendar.name };
+  const { readFrom, to } = fetchWindow();
+  return { ...fromEntries(expandEntries(calendar.entries, { from: readFrom, to }, zone), row.options?.skipRoutine !== false), calendarName: calendar.name };
 }
 
 async function readGoogleCalendar(row: SourceRow): Promise<Collected> {
   if (!drive.driveConfigured() || !drive.calendarGranted()) throw new SourceError("Google is not connected with access to Calendar. Connect it in Settings → Google Drive.");
   if (!row.calendar_id) throw new SourceError("The calendar is missing. Remove this source and add it again.");
   const zone = getSettings().timezone;
-  const { from, to } = fetchWindow();
+  const { readFrom: from, to } = fetchWindow();
   const items: GoogleItem[] = [];
   let calendarZone = zone;
   let pageToken: string | undefined;
@@ -343,7 +353,11 @@ async function readPage(row: SourceRow, school: School): Promise<Collected> {
  * kept, events someone deleted stay deleted, and an event that another source or a person already
  * added for the same day under the same name is not added twice.
  */
-function bringIn(source: { id: string; school_id: string }, incoming: Incoming[], options: { as: "calendar" | "newsletter"; removeMissing: boolean; routineIds?: string[] }): Omit<FetchResult, "found"> {
+function bringIn(
+  source: { id: string; school_id: string },
+  incoming: Incoming[],
+  options: { as: "calendar" | "newsletter"; removeMissing: boolean; routineIds?: string[]; judged?: Map<string, SortedEntry>; keepInternal?: boolean },
+): Omit<FetchResult, "found"> & { internal: number } {
   const { today, to } = fetchWindow();
   const skipped = new Set(all<{ external_id: string }>("SELECT external_id FROM event_source_skips WHERE source_id = ?", source.id).map((row) => row.external_id));
   const existing = list<EventRow>("events", "SELECT * FROM events WHERE import_source_id = ?", source.id);
@@ -358,6 +372,7 @@ function bringIn(source: { id: string; school_id: string }, incoming: Incoming[]
   let updated = 0;
   let removed = 0;
   let leftOut = 0;
+  let internal = 0;
   for (const item of incoming) {
     seen.add(item.externalId);
     if (skipped.has(item.externalId) || own.has(item.externalId)) {
@@ -392,6 +407,13 @@ function bringIn(source: { id: string; school_id: string }, incoming: Incoming[]
       leftOut++;
       continue;
     }
+    const verdict = options.judged?.get(item.externalId);
+    // What only staff need is remembered and left out, so it is not judged again next time.
+    if (verdict?.kind === "internal" && !options.keepInternal) {
+      run("INSERT OR IGNORE INTO event_source_skips (source_id, external_id, title, reason, created_at) VALUES (?, ?, ?, 'internal', ?)", source.id, item.externalId, item.title.slice(0, 200), now());
+      internal++;
+      continue;
+    }
     insert("events", {
       id: uid("evt"),
       school_id: source.school_id,
@@ -402,6 +424,9 @@ function bringIn(source: { id: string; school_id: string }, incoming: Incoming[]
       location: item.location,
       description: item.description,
       audience: item.audience ?? null,
+      category: verdict ? (verdict.kind === "internal" ? "Internal" : verdict.category.trim().slice(0, 40) || null) : null,
+      suggest_highlight: verdict ? verdict.kind === "event" && verdict.highlight : null,
+      suggest_reason: verdict?.kind === "event" && verdict.highlight ? verdict.reason.trim().slice(0, 300) || null : null,
       source: options.as,
       import_source_id: source.id,
       external_id: item.externalId,
@@ -433,19 +458,53 @@ function bringIn(source: { id: string; school_id: string }, incoming: Incoming[]
       removed++;
     }
   }
-  return { added, updated, removed, left_out: leftOut };
+  return { added, updated, removed, left_out: leftOut, internal };
 }
 
-async function fetchSource(row: SourceRow): Promise<FetchResult> {
+/** The entries a fetch would add as new events: the ones worth asking the brain about. */
+function newcomers(source: { id: string; school_id: string }, incoming: Incoming[]): Incoming[] {
+  const skipped = new Set(all<{ external_id: string }>("SELECT external_id FROM event_source_skips WHERE source_id = ?", source.id).map((row) => row.external_id));
+  const known = new Set(all<{ external_id: string }>("SELECT external_id FROM events WHERE import_source_id = ? AND external_id IS NOT NULL", source.id).map((row) => row.external_id));
+  const own = new Set(all<{ calendar_event_id: string }>("SELECT calendar_event_id FROM events WHERE calendar_event_id IS NOT NULL").map((row) => row.calendar_event_id));
+  return incoming.filter((item) => !skipped.has(item.externalId) && !known.has(item.externalId) && !own.has(item.externalId));
+}
+
+async function fetchSource(row: SourceRow, job?: JobContext): Promise<FetchResult> {
   const school = find<School>("schools", row.school_id);
   if (!school) throw new SourceError("The school this source belongs to no longer exists.");
   const collected = row.kind === "ical" ? await readCalendarLink(row) : row.kind === "google" ? await readGoogleCalendar(row) : await readPage(row, school);
   if (collected.unchanged) {
     return { found: row.stats?.found ?? 0, added: 0, updated: 0, removed: 0, left_out: 0, unchanged: true };
   }
-  const result = bringIn(row, collected.incoming, { as: row.kind === "page" ? "newsletter" : "calendar", removeMissing: row.kind !== "page", routineIds: collected.routineIds });
+  // A whole-school calendar also holds what only staff need. The brain sorts what is new: it
+  // leaves those entries out, names the type of each event and suggests which deserve a campaign.
+  let judged: Map<string, SortedEntry> | undefined;
+  let note = collected.note;
+  if (row.kind !== "page" && row.options?.sort !== false && providerStatus().claude.set) {
+    const fresh = newcomers(row, collected.incoming).slice(0, 600);
+    if (fresh.length) {
+      job?.stage(`The brain is sorting ${plural(fresh.length, "new entry", "new entries")}`, 0.6);
+      try {
+        const answers = await sortCalendarEntries({
+          school,
+          calendar: row.name,
+          entries: fresh.map((item, index) => ({ key: `e${index + 1}`, title: item.title, starts_on: item.startsOn, ends_on: item.endsOn, time_text: item.timeText, audience: item.audience ?? null, location: item.location })),
+        });
+        judged = new Map();
+        fresh.forEach((item, index) => {
+          const answer = answers.get(`e${index + 1}`);
+          if (answer) judged!.set(item.externalId, answer);
+        });
+      } catch (error) {
+        // The events still come in; they are just not sorted this time.
+        note = `The brain could not sort the new entries (${describeError(error)}), so all of them were added.`;
+      }
+    }
+  }
+  const result = bringIn(row, collected.incoming, { as: row.kind === "page" ? "newsletter" : "calendar", removeMissing: row.kind !== "page", routineIds: collected.routineIds, judged, keepInternal: row.options?.keepInternal === true });
   if (collected.mark !== undefined) update("event_sources", row.id, { last_mark: collected.mark });
-  return { found: collected.incoming.length, ...result, left_out: result.left_out + collected.routine, note: collected.note };
+  const { internal, ...counts } = result;
+  return { found: collected.incoming.length, ...counts, left_out: counts.left_out + collected.routine + internal, note };
 }
 
 const g = globalThis as unknown as { __scholaFeeds?: { running: Set<string>; busy: boolean; timer?: NodeJS.Timeout } };
@@ -459,7 +518,7 @@ export async function runSource(id: string, actor: Pick<User, "id" | "name"> | n
   state.running.add(id);
   try {
     job?.stage(row.kind === "page" ? "Reading the newsletter" : "Reading the calendar", 0.3);
-    const result = await fetchSource(row);
+    const result = await fetchSource(row, job);
     update("event_sources", id, { last_run_at: now(), last_status: "ok", last_error: result.note ?? null, stats: result.unchanged ? row.stats : { found: result.found, added: result.added, updated: result.updated, removed: result.removed, left_out: result.left_out }, updated_at: now() });
     if (result.added || result.removed) {
       const parts = [result.added ? plural(result.added, "new event") : null, result.removed ? `${plural(result.removed, "event")} removed` : null].filter(Boolean).join(", ");
@@ -489,11 +548,11 @@ export function startSourceRun(id: string, user: User | null): Job {
 
 // ---- Adding, changing and removing sources ---------------------------------------------
 
-export async function createSource(input: { school_id: string; kind: EventSourceKind; url?: string; calendar_id?: string; name?: string; skipRoutine?: boolean }, user: User): Promise<EventSource> {
+export async function createSource(input: { school_id: string; kind: EventSourceKind; url?: string; calendar_id?: string; name?: string; skipRoutine?: boolean; sort?: boolean }, user: User): Promise<EventSource> {
   const school = find<School>("schools", input.school_id);
   if (!school) throw new SourceError("Choose a school.");
   const existing = rows("WHERE school_id = ?", school.id);
-  const base = { id: uid("src"), school_id: school.id, kind: input.kind, options: { skipRoutine: input.skipRoutine !== false }, enabled: true, stats: {}, created_by: user.id, created_at: now(), updated_at: now() };
+  const base = { id: uid("src"), school_id: school.id, kind: input.kind, options: { skipRoutine: input.skipRoutine !== false, sort: input.sort !== false }, enabled: true, stats: {}, created_by: user.id, created_at: now(), updated_at: now() };
   const named = input.name?.trim().slice(0, 120);
   if (input.kind === "google") {
     const calendarId = input.calendar_id?.trim();
@@ -527,13 +586,21 @@ export async function createSource(input: { school_id: string; kind: EventSource
   return created;
 }
 
-export function updateSource(id: string, patch: { name?: string; enabled?: boolean; skipRoutine?: boolean }): EventSource {
+export function updateSource(id: string, patch: { name?: string; enabled?: boolean; skipRoutine?: boolean; sort?: boolean; keepInternal?: boolean }): EventSource {
   const row = find<SourceRow>("event_sources", id);
   if (!row) throw new SourceError("This source no longer exists.");
   const next: Record<string, unknown> = { updated_at: now() };
   if (typeof patch.name === "string" && patch.name.trim()) next.name = patch.name.trim().slice(0, 120);
   if (typeof patch.enabled === "boolean") next.enabled = patch.enabled;
-  if (typeof patch.skipRoutine === "boolean") next.options = { ...row.options, skipRoutine: patch.skipRoutine };
+  const options = { ...row.options };
+  if (typeof patch.skipRoutine === "boolean") options.skipRoutine = patch.skipRoutine;
+  if (typeof patch.sort === "boolean") options.sort = patch.sort;
+  if (typeof patch.keepInternal === "boolean") {
+    options.keepInternal = patch.keepInternal;
+    // Keeping them means fetching the ones left out so far.
+    if (patch.keepInternal) run("DELETE FROM event_source_skips WHERE source_id = ? AND reason = 'internal'", id);
+  }
+  next.options = options;
   update("event_sources", id, next);
   return sourceById(id)!;
 }
@@ -561,13 +628,13 @@ export function removeSource(id: string, withEvents: boolean, user: User): { rem
 
 /** Forgets which of a source's events were deleted by hand, so the next fetch brings them back. */
 export function forgetDeleted(id: string) {
-  run("DELETE FROM event_source_skips WHERE source_id = ?", id);
+  run("DELETE FROM event_source_skips WHERE source_id = ? AND reason = 'deleted'", id);
 }
 
 /** Remembers that someone deleted a fetched event, so the next fetch does not bring it back. */
 export function rememberDeleted(event: { import_source_id?: string | null; external_id?: string | null; title: string }) {
   if (!event.import_source_id || !event.external_id) return;
-  run("INSERT OR IGNORE INTO event_source_skips (source_id, external_id, title, created_at) VALUES (?, ?, ?, ?)", event.import_source_id, event.external_id, event.title.slice(0, 200), now());
+  run("INSERT OR REPLACE INTO event_source_skips (source_id, external_id, title, reason, created_at) VALUES (?, ?, ?, 'deleted', ?)", event.import_source_id, event.external_id, event.title.slice(0, 200), now());
 }
 
 // ---- Events read from a file someone uploads --------------------------------------------
@@ -584,7 +651,7 @@ export function startFileRead(school: School, file: { data: Buffer; mime: string
     const { from } = fetchWindow();
     const incoming = listedToIncoming(read.events, null).filter((event) => (event.endsOn ?? event.startsOn) >= from);
     // Files share one stand-in source per school, so the same event read from two newsletters is one event.
-    const result = bringIn({ id: `file:${school.id}`, school_id: school.id }, incoming, { as: "newsletter", removeMissing: false });
+    const { internal: _internal, ...result } = bringIn({ id: `file:${school.id}`, school_id: school.id }, incoming, { as: "newsletter", removeMissing: false });
     const older = read.events.length - incoming.length;
     if (result.added) logActivity({ user, school_id: school.id, type: "events.fetched", title: `Read “${file.name}”: ${plural(result.added, "new event")}` });
     return { found: read.events.length, ...result, note: read.events.length === 0 ? "No list of dated events was found in that file." : older > 0 ? `${plural(older, "event")} more than a month in the past ${older === 1 ? "was" : "were"} left out.` : undefined } satisfies FetchResult;

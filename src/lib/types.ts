@@ -135,11 +135,14 @@ export interface EventSource {
   /** Where it reads from, in words safe to show: never a secret address. */
   origin: string | null;
   enabled: boolean;
-  options: { skipRoutine?: boolean };
+  /** skipRoutine: leave out weekly and daily repeats. sort: let the brain sort new entries. keepInternal: keep entries meant for staff. */
+  options: { skipRoutine?: boolean; sort?: boolean; keepInternal?: boolean };
   last_run_at: string | null;
   last_status: "ok" | "error" | null;
   last_error: string | null;
   stats: { found?: number; added?: number; updated?: number; removed?: number; left_out?: number };
+  /** Entries the brain judged to be for staff only, and left out. */
+  internal: number;
   /** Events in the workspace that came from this source. */
   events: number;
   /** Fetched events that someone deleted by hand, and that are therefore left out. */
