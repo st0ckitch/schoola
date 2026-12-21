@@ -123,6 +123,97 @@ const PLAYBOOKS: { media_type: string; title: string; content: string }[] = [
     title: "Reel / video playbook",
     content: `Goal: stop the scroll in the first second, deliver one feeling or one idea, end with a reason to act.
 
+ONE EVENT, ONE POST
+- An event gets either a reel or a static or carousel post, never both. The reel is the post.
+
+STRUCTURE
+- 0–2 s, hook: the most striking moment or a bold line on screen. Never open on a logo or a title card.
+- Middle: three to six fast beats, each 1.5–3 s. Change the shot every time. Show faces and action, not buildings.
+- Last 2–3 s: payoff plus call to action, then a short branded end card.
+
+SPECS
+- 9:16 vertical, 1080 × 1920. Ideal length 15–30 s, never above 45 s for event content.
+- Burn-in captions for all speech: most people watch without sound. Keep text inside the safe area: clear of the top 250 px and the bottom 340 px.
+- Music carries the pace. Cut on the beat.
+
+ON-SCREEN TEXT
+- One short line per beat, six words or fewer, large enough to read on a phone at arm's length.
+
+COVER IMAGE
+- Made from the school's own layout system with a three-to-five word title. The profile grid shows it cropped to 3:4, so keep the title and faces in the centre.
+
+CAPTION
+- The first line repeats or completes the video hook. Two or three short lines of context, then the call to action.`,
+  },
+  {
+    media_type: "carousel",
+    title: "Carousel playbook",
+    content: `Goal: reward every swipe. Each slide earns the next one.
+
+WHEN
+- Only for sponsored posts (promoted with paid reach). An event that is not sponsored gets a reel or a static post instead.
+
+STRUCTURE
+- Slide 1, the cover, is the hook. It is the only slide seen in the feed before a swipe and on the profile grid, so it must work alone: the promise or the news in six to eight words over the best photo.
+- Slides 2 to N-1: one idea per slide, a photo and a short line. Never a paragraph.
+- Last slide: the takeaway and one call to action (register, book a visit, follow).
+- Five to eight slides for school content; up to ten only when every slide adds something.
+
+DESIGN
+- 4:5 portrait, 1080 × 1350, every slide the same size, grid, margins and type scale, so the set reads as one piece.
+- The school's own patterns: brand colour behind the text, heavy capitals, the key phrase on a white or light bar running off the left edge, dates and places on white chips, portraits in circles.
+- Keep text, logo and faces inside the centre 1012 px: the profile grid crops 4:5 posts to 3:4.
+- A small swipe cue (dots and an arrow) on every slide but the last.
+- Headlines 64–100 px, nothing smaller than 26 px; text sits on solid brand colour, never across a busy photo.
+
+CAPTION
+- The first line gives the reason to swipe; the detail lives in the slides.
+- The alt text repeats the words on the slides.`,
+  },
+  {
+    media_type: "static",
+    title: "Static post playbook",
+    content: `Goal: one message that lands in under two seconds, in the school's own post style.
+
+WHEN
+- Announcements, dates and reminders, results and awards, greetings, one outstanding photograph. One event gets one post.
+
+DESIGN
+- 4:5 portrait, 1080 × 1350. The same design is exported for stories and reels (9:16), square (1:1) and link posts (1.91:1), so nothing is designed twice.
+- One focal point: a real photo of the school's own people, never stock or AI imagery, and one short headline.
+- Headline of seven words or fewer in heavy capitals, the key phrase on a highlight bar. Dates, times and places on white chips; one call to action in a white box.
+- Keep anything important inside the centre 1012 px (the profile grid crops to 3:4) and at least 64 px from the edges.
+- Text only on solid brand colour, with a contrast of at least 4.5:1; nothing smaller than 26 px, so it reads on a phone.
+- The logo top left, small, in its white version on the brand colour.
+
+CAPTION
+- The image carries the headline, the caption carries the detail: who, when, where, and what to do next.`,
+  },
+  {
+    media_type: "story",
+    title: "Story playbook",
+    content: `Goal: feel live and personal. Stories are the informal channel.
+
+ONE EVENT, ONE POST
+- The story version of a post is its 9:16 size, made from the same visual. Plan a story of its own only for a same-day moment that has no post.
+
+STRUCTURE
+- One to five frames. Each frame is readable in two seconds.
+- Use for same-day moments, countdowns, reminders and for pointing people to a new feed post.
+
+DESIGN
+- 9:16 vertical, 1080 × 1920. Keep everything important inside the middle area: clear of the top 250 px and the bottom 340 px.
+- Big type, minimal text, lots of photo. Leave empty space where an interactive sticker (poll, question, link) will go and say which sticker to add.
+
+COPY
+- Conversational and short. One line per frame.`,
+  },
+];
+
+/** The first versions of the playbooks, so an untouched one can be brought up to date. */
+const PLAYBOOKS_V1: Record<string, string> = {
+  video: `Goal: stop the scroll in the first second, deliver one feeling or one idea, end with a reason to act.
+
 STRUCTURE
 - 0–2 s, hook: the most striking moment or a bold line on screen. Never open on a logo or a title card.
 - Middle: three to six fast beats, each 1.5–3 s. Change the shot every time. Show faces and action, not buildings.
@@ -141,11 +232,7 @@ COVER IMAGE
 
 CAPTION
 - The first line repeats or completes the video hook. Two or three short lines of context, then the call to action.`,
-  },
-  {
-    media_type: "carousel",
-    title: "Carousel playbook",
-    content: `Goal: reward every swipe. Each slide earns the next one.
+  carousel: `Goal: reward every swipe. Each slide earns the next one.
 
 STRUCTURE
 - Slide 1 is the cover: a bold promise or question in six to eight words over the best photo. It must work alone in the feed.
@@ -161,11 +248,7 @@ DESIGN
 
 CAPTION
 - Tell the reader why to swipe in the first line. Keep the detail in the slides, not in the caption.`,
-  },
-  {
-    media_type: "static",
-    title: "Static post playbook",
-    content: `Goal: one message that lands in under two seconds.
+  static: `Goal: one message that lands in under two seconds.
 
 WHEN TO USE
 - Announcements, dates and reminders, results and awards, a single outstanding photograph, quotes.
@@ -179,11 +262,7 @@ DESIGN
 
 CAPTION
 - The image carries the headline, the caption carries the detail: who, when, where, and what to do next.`,
-  },
-  {
-    media_type: "story",
-    title: "Story playbook",
-    content: `Goal: feel live and personal. Stories are the informal channel.
+  story: `Goal: feel live and personal. Stories are the informal channel.
 
 STRUCTURE
 - One to five frames. Each frame is readable in two seconds.
@@ -195,8 +274,24 @@ DESIGN
 
 COPY
 - Conversational and short. One line per frame.`,
-  },
-];
+};
+
+/**
+ * Brings playbooks that still hold their first text up to the current version. A playbook the
+ * team has edited is left exactly as it is.
+ */
+export function upgradeDefaults(d: DB) {
+  const done = d.prepare("SELECT value FROM settings WHERE key = 'playbooks_v2'").get() as { value: string } | undefined;
+  if (done) return;
+  const t = now();
+  d.transaction(() => {
+    for (const playbook of PLAYBOOKS) {
+      const previous = PLAYBOOKS_V1[playbook.media_type];
+      if (previous) d.prepare("UPDATE playbooks SET content = ?, updated_at = ? WHERE media_type = ? AND scope = 'all' AND content = ?").run(playbook.content, t, playbook.media_type, previous);
+    }
+    d.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('playbooks_v2', '1', ?)").run(t);
+  })();
+}
 
 /** First-run content. Runs once; later edits and deletions by the team are never overwritten. */
 export function seedDefaults(d: DB) {

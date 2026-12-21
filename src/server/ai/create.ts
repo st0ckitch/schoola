@@ -3,13 +3,14 @@ import sharp from "sharp";
 import { z } from "zod";
 import type { Asset, EventItem, Idea, MediaItem, MediaType, Platform, PostCopy, School } from "@/lib/types";
 import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, PLATFORM_LABEL } from "@/lib/constants";
-import { FONT_CATALOG } from "@/lib/fonts.generated";
+import { DesignOut, LAYOUT_GUIDE, LAYOUTS, type SlideSpec, normalizeSpec, photosOf } from "../design/spec";
+import { themeFor } from "../design/theme";
 import { list } from "../db";
 import { imageBuffer, mediaByIds } from "../media";
 import { uploadPath } from "../paths";
 import { getSettings } from "../settings";
 import { clip, isISODate, todayIn, weekdayName } from "../util";
-import { type Block, claudeConfigured, claudeJSON, claudeText, imageBlock, textBlock } from "./anthropic";
+import { type Block, claudeConfigured, claudeJSON, claudeModel, imageBlock, textBlock } from "./anthropic";
 import { describeMedia, eventBrief, playbookFor, roleFor, schoolKnowledge } from "./context";
 import { AIError } from "./errors";
 import { type GeminiInput, geminiConfigured, geminiImage, geminiJSON, geminiModels } from "./gemini";
@@ -94,11 +95,18 @@ export async function planIdeas(input: {
   perWeek: number;
   platforms: Platform[];
   language?: string | null;
+  /** Events that already have an idea or a post, so they get no other. */
+  covered?: string[];
 }): Promise<{ summary: string; ideas: PlannedIdea[] }> {
   const settings = getSettings();
   const today = todayIn(settings.timezone);
   const language = contentLanguage(input.language, input.school);
-  const events = input.events.map((event) => eventBrief(event.id, { limit: 24 })).join("\n");
+  // Events that already have their one post are not offered again.
+  const alreadyCovered = new Set(input.covered ?? []);
+  const events = input.events
+    .filter((event) => !alreadyCovered.has(event.id))
+    .map((event) => eventBrief(event.id, { limit: 24 }))
+    .join("\n");
   const existing = input.existing
     .map((idea) => `- ${idea.scheduled_on ?? "unscheduled"} ${idea.scheduled_time ?? ""} · ${MEDIA_TYPE_LABEL[idea.format]} · ${idea.title}${idea.event_id ? ` [${idea.event_id}]` : ""}`)
     .join("\n");
@@ -115,10 +123,12 @@ export async function planIdeas(input: {
         content: `Plan the social media posts for ${input.school.name} from ${input.from} (${weekdayName(input.from)}) to ${input.to} (${weekdayName(input.to)}). Today is ${today} (${weekdayName(today)}), timezone ${settings.timezone}.
 
 How to decide:
-- Events marked HIGHLIGHT are campaign moments. Give each a small arc where the dates allow: a teaser before the event, something from the day itself, and a recap within 48 hours after. Events without the mark get one light post at most, and none at all when there is nothing worth saying.
-- Video comes first. Reels outperform every other format for these accounts, so choose video whenever footage is on file or can realistically be filmed at the event. When the video still has to be filmed or edited, set needs_production so the team can brief the production crew. Choose a carousel when there are several strong photos or the story has steps; a static image only for announcements, reminders and single-image moments; a story for same-day, informal updates.
+- One topic, one post. Each event gets exactly one idea in one format: a reel, a static post or a carousel. The school posts (and promotes) each piece of content once, so never plan a teaser, a day-of post and a recap for the same event, never two formats for one event, and never a separate story: the story, square and wide versions are made from the same visual. Leave out events that already have an idea or a post (see ALREADY SCHEDULED).
+- Carousels are only for events marked SPONSORED (promoted with paid reach). Every other event gets a reel or a static post.
+- Choosing the format: a reel when footage is on file or can realistically be filmed at the event (set needs_production when it still has to be filmed or edited); for a sponsored event, a carousel when there are several strong photos or the story has steps; otherwise a static post (announcements, results, greetings, one strong photo).
+- Choosing the moment: for something people should attend or sign up for, post early enough to act, usually three to ten days before; for results, celebrations and recaps, on the day or within 48 hours after. Events marked HIGHLIGHT come first; events without the mark get a post only when there is something worth saying.
 - Every post is built on real pictures of the school. Work from the media actually on file and reference it by id in media_ids; set event_id to the event those pictures come from, also for evergreen ideas. Do not propose a post for which no photos or videos are on file, unless it is a video that still has to be filmed (then set needs_production). Never plan a recap built on footage that does not exist yet without setting needs_production.
-- At most ${input.perWeek} feed posts in any calendar week, counting what is already scheduled. Never two feed posts on the same day. Stories do not count towards either limit.
+- At most ${input.perWeek} posts in any calendar week, counting what is already scheduled. Never two posts on the same day.
 - Only schedule within the range, and never before today. Use the posting times in the house rules; where they say nothing, use weekdays around 12:30 or 19:00.
 - Default platforms: ${input.platforms.map((p) => PLATFORM_LABEL[p]).join(", ")}. Drop LinkedIn for purely informal content and stories.
 - The house rules in the knowledge base override all of the above where they differ.
@@ -133,16 +143,28 @@ ${existing || "(nothing yet)"}`,
     ],
   });
 
-  const eventIds = new Set(input.events.map((event) => event.id));
+  const byId = new Map(input.events.map((event) => [event.id, event]));
   const floor = today > input.from ? today : input.from;
-  const ideas = result.ideas
-    .filter((idea) => isISODate(idea.date) && idea.date >= floor && idea.date <= input.to)
-    .map((idea) => ({
-      ...idea,
-      event_id: idea.event_id && eventIds.has(idea.event_id) ? idea.event_id : null,
-      time: /^\d{2}:\d{2}$/.test(idea.time) ? idea.time : "12:30",
-      platforms: idea.platforms.length ? idea.platforms : input.platforms,
-    }));
+  const covered = new Set(input.covered ?? []);
+  const ideas: PlannedIdea[] = [];
+  for (const raw of result.ideas) {
+    if (!isISODate(raw.date) || raw.date < floor || raw.date > input.to) continue;
+    const event = raw.event_id ? byId.get(raw.event_id) : undefined;
+    // One event, one post: a second idea for an event, or one for an event already covered, is dropped.
+    if (event && covered.has(event.id)) continue;
+    if (event) covered.add(event.id);
+    let format = raw.format;
+    // Carousels are for sponsored events only; a story of an event is a size of its one visual.
+    if (format === "carousel" && !event?.sponsored) format = "static";
+    if (format === "story" && event) format = "static";
+    ideas.push({
+      ...raw,
+      format,
+      event_id: event ? event.id : null,
+      time: /^\d{2}:\d{2}$/.test(raw.time) ? raw.time : "12:30",
+      platforms: raw.platforms.length ? raw.platforms : input.platforms,
+    });
+  }
   return { summary: result.summary, ideas };
 }
 
@@ -291,66 +313,6 @@ export function sanitizeVisual(html: string): string {
   return out;
 }
 
-export interface DesignedVisual {
-  index: number;
-  html: string;
-  note: string | null;
-}
-
-function parseVisuals(text: string): DesignedVisual[] {
-  const visuals: DesignedVisual[] = [];
-  const pattern = /<visual\b([^>]*)>([\s\S]*?)<\/visual>/gi;
-  let match: RegExpExecArray | null;
-  while ((match = pattern.exec(text))) {
-    const note = match[1].match(/note\s*=\s*"([^"]*)"/i)?.[1] ?? null;
-    const html = sanitizeVisual(match[2]);
-    if (html) visuals.push({ index: visuals.length, html, note });
-  }
-  if (!visuals.length && /<div[\s>]/i.test(text)) {
-    const start = Math.min(...[text.indexOf("<style"), text.indexOf("<div")].filter((i) => i >= 0));
-    visuals.push({ index: 0, html: sanitizeVisual(text.slice(start)), note: null });
-  }
-  return visuals;
-}
-
-async function logoBlocks(school: School): Promise<{ blocks: Block[]; lines: string[]; assets: (Asset & { path: string })[] }> {
-  const logos = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY sort, created_at, id LIMIT 8", school.id);
-  const blocks: Block[] = [];
-  const lines: string[] = [];
-  for (const logo of logos) {
-    try {
-      // Checkerboard-free preview on mid-grey so both light and dark logos are visible to the model.
-      const png = await sharp(uploadPath(logo.path), { density: 150 })
-        .resize({ width: 360, height: 360, fit: "inside", withoutEnlargement: true })
-        .flatten({ background: "#9a9a9a" })
-        .png()
-        .toBuffer();
-      blocks.push(textBlock(`LOGO "${logo.label || logo.name}" (shown here on grey so you can judge it):`), imageBlock(png, "image/png"));
-      lines.push(`- "${logo.label || logo.name}": /api/assets/${logo.id}/file${logo.width && logo.height ? ` (${logo.width}×${logo.height})` : ""}`);
-    } catch {
-      // A logo we cannot rasterise is simply left out of the brief.
-    }
-  }
-  return { blocks, lines, assets: logos };
-}
-
-/** The brand's own decorative graphics (patterns), which a layout may use as bands or backgrounds. */
-async function patternBlocks(school: School): Promise<{ blocks: Block[]; lines: string[] }> {
-  const patterns = list<Asset & { path: string }>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'pattern' ORDER BY sort, created_at, id LIMIT 3", school.id);
-  const blocks: Block[] = [];
-  const lines: string[] = [];
-  for (const pattern of patterns) {
-    try {
-      const png = await sharp(uploadPath(pattern.path), { density: 110 }).resize({ width: 420, height: 420, fit: "inside", withoutEnlargement: true }).flatten({ background: "#ffffff" }).png().toBuffer();
-      blocks.push(textBlock(`BRAND GRAPHIC "${pattern.label || pattern.name}":`), imageBlock(png, "image/png"));
-      lines.push(`- "${pattern.label || pattern.name}": /api/assets/${pattern.id}/file${pattern.width && pattern.height ? ` (${pattern.width}×${pattern.height}, vector)` : ""}`);
-    } catch {
-      // Left out when it cannot be shown.
-    }
-  }
-  return { blocks, lines };
-}
-
 export interface DesignRequest {
   school: School;
   event: EventItem | null;
@@ -362,13 +324,11 @@ export interface DesignRequest {
   direction: string | null;
   mediaIds: string[];
   canvas: CanvasId;
-  /** Present for revisions: the current layouts and what should change. */
-  current?: { html: string }[];
+  /** Present for revisions: the current slides and what should change. */
+  current?: SlideSpec[];
   feedback?: string | null;
   /** Revise or rebuild only this slide (0-based). */
   only?: number | null;
-  /** Set on the single corrective pass for a layout that came back without a photo. */
-  corrective?: boolean;
 }
 
 function slideCount(request: DesignRequest): number {
@@ -389,7 +349,6 @@ function textForVisual(request: DesignRequest): string {
   return [`Headline: "${copy.headline || request.title}"`, copy.subheadline ? `Supporting line: "${copy.subheadline}"` : null, copy.cta ? `Call to action: "${copy.cta}"` : null].filter(Boolean).join("\n");
 }
 
-/** Picks photos for a design: the marketer's selection, or the best of what the event has. */
 /**
  * Picks the photos a design is built on: the marketer's selection first, then the best of what
  * the event has, so there is always real material from the event itself to work with.
@@ -432,149 +391,113 @@ export function pickDesignMedia(request: { mediaIds: string[]; event: EventItem 
   return [...chosen, ...ranked("image"), ...ranked("video")].slice(0, limit);
 }
 
-/** True when a layout actually shows one of the photos it was given. */
-function usesPhoto(html: string, mediaIds: string[]): boolean {
-  return mediaIds.some((id) => html.includes(`/api/media/${id}/file`));
-}
-
 const NO_PHOTOS = (event: EventItem) =>
   new AIError(`“${event.title}” has no photos or videos yet, and every visual is built on real pictures. Press “Choose photos” to upload some, pick them from Google Drive or from the photo library, then design the visual.`, "claude");
 
-export async function designVisuals(request: DesignRequest, onVisual?: (visual: DesignedVisual) => void): Promise<{ visuals: DesignedVisual[]; model: string }> {
+/** What we know about the best practice of each format, applied by every layout decision. */
+const DESIGN_RULES = `RULES (the school's own post style, and what performs on Instagram, Facebook and LinkedIn)
+- The headline is the hook: it must make sense in under two seconds on a phone. Seven words or fewer where possible, 1–4 lines. Break lines where a reader would pause, and put the single most important phrase on a \`bar\` line (white bar). At most one \`bar\` and one \`soft\` line per headline; the rest plain.
+- Dates, times and places go into chips, never into the headline: “17 November”, “12:00–13:00”, “BGA campus”. Use the formats the school uses in its own posts.
+- eyebrow: the kind of post in one or two words with a colon (“Webinar:”), only where it helps.
+- subtitle: one short supporting line. body: a sentence only where the layout has room.
+- People: names and roles exactly as in the event details or the photo descriptions; never invent a name, a role, a figure or a quote. When no name is known, leave people out.
+- Real photos only. Choose the photo that shows people and emotion over buildings and empty rooms, and the sharpest one when they compete.
+- For every photo used, set focus_x and focus_y on the subject (the centre of the face for a portrait) and zoom: about 1.8–2.6 to fill a circle with one face, 1–1.3 for a group or a scene.
+- cta: only when there is something to do (register, book a visit, follow the link). Two to four words.
+- Text is always set on the brand colour, never over the photo, so it stays readable; the layouts take care of this, so put words only in the slots.`;
+
+export async function designVisuals(request: DesignRequest): Promise<{ specs: SlideSpec[]; model: string }> {
   const settings = getSettings();
-  const canvas = CANVASES[request.canvas];
   const count = slideCount(request);
   const hint = [request.title, request.copy.headline, request.idea?.hook, request.idea?.concept, request.direction].filter(Boolean).join(" ");
   const media = mediaByIds(pickDesignMedia({ ...request, hint }));
   const content: Block[] = [];
   const photoLines: string[] = [];
+  const photoIds: string[] = [];
   for (const item of media) {
     const buffer = await imageBuffer(item, 1024);
     if (!buffer) continue;
     const meta = item.analysis_meta;
-    const focal = meta?.focal_x != null && meta?.focal_y != null ? ` · subject at ${Math.round(meta.focal_x)}% ${Math.round(meta.focal_y)}%` : "";
+    const focal = meta?.focal_x != null && meta?.focal_y != null ? ` · main subject at ${Math.round(meta.focal_x)}% across, ${Math.round(meta.focal_y)}% down` : "";
     content.push(textBlock(`PHOTO ${item.id}${item.kind === "video" ? " (still from a video)" : ""}:`), imageBlock(buffer));
-    photoLines.push(`- ${item.id}: /api/media/${item.id}/file?w=1600${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${focal}${item.analysis ? ` · ${clip(item.analysis, 220)}` : ""}`);
+    photoLines.push(`- ${item.id}${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${focal}${item.analysis ? ` · ${clip(item.analysis, 260)}` : ""}`);
+    photoIds.push(item.id);
   }
   // Posts about an event are always built on that event's own pictures.
-  const photoIds = photoLines.map((line) => line.slice(2, line.indexOf(":")));
   if (request.event && !photoIds.length) throw NO_PHOTOS(request.event);
-  const logos = await logoBlocks(request.school);
-  content.push(...logos.blocks);
-  const patterns = await patternBlocks(request.school);
-  content.push(...patterns.blocks);
+  if (!photoIds.length) throw new AIError("There are no photos to build this visual on yet. Press “Choose photos” to upload some or pick them from the photo library.", "claude");
 
-  const fonts = request.school.fonts ?? { heading: "Inter", body: "Inter" };
   const language = contentLanguage(request.language, request.school);
   const georgian = language.primary === "Georgian";
-  const available = FONT_CATALOG.map((font) => font.family);
-  const vertical = canvas.height / canvas.width > 1.6;
-  const what =
-    request.mediaType === "carousel"
-      ? request.only != null
-        ? `slide ${request.only + 1} of a carousel`
-        : `a ${count}-slide carousel`
-      : request.mediaType === "video"
-        ? "the cover image of a reel"
-        : request.mediaType === "story"
-          ? "a story frame"
-          : "a static post";
+  const theme = themeFor(request.school, georgian);
+  const what = request.mediaType === "carousel" ? (request.only != null ? `slide ${request.only + 1} of a ${request.current?.length ?? count}-slide carousel` : `a ${count}-slide carousel`) : request.mediaType === "video" ? "the cover of a reel" : request.mediaType === "story" ? "a story frame" : "a static post";
+  const layoutList = LAYOUTS.map((id) => `- ${id}: ${LAYOUT_GUIDE[id].use} Slots: ${LAYOUT_GUIDE[id].slots}${LAYOUT_GUIDE[id].photo === "required" ? " A photo is required." : ""}`).join("\n");
   const playbook = playbookFor(request.mediaType, request.school.id);
-  const colors = Object.entries(request.school.colors ?? {})
-    .filter(([, value]) => value)
-    .map(([key, value]) => `${key} ${value}`)
-    .join(", ");
 
-  let prompt = `Design ${what} for ${request.school.name}. Canvas: ${canvas.width} × ${canvas.height} px (${canvas.ratio}).
+  let prompt = `Lay out ${what} for ${request.school.name}. For each slide, choose one layout from the school's own post patterns below and fill in its slots. The system draws the layouts in the school's brand (brand-colour canvas, heavy capitals, highlight bars running off the edge, white chips, circular portraits, the logo top left); you decide what goes where, which photo, and how it is cropped. The same design is then exported in every size the networks need (4:5 feed, 9:16 story, 1:1 and 1.91:1), so do not design for one size.
 
 WHAT IT SAYS
 ${textForVisual(request)}
-Language of the text: ${language.primary}. Use these words as given; you may break lines and drop a supporting line that does not fit, but do not rewrite or translate the message.
+Language of everything on the visual: ${language.primary}. Use these words as given: you may break the headline into lines, choose the phrase for the highlight bar, shorten to fit and move dates, times and places into chips, but do not invent, translate or add facts.${georgian ? " Write Georgian in ordinary Georgian letters (mkhedruli), not in capitals: the layouts set Georgian headlines in capital forms themselves." : ""}
 
 WHAT IT IS FOR
 ${request.event ? eventBrief(request.event.id, { media: false }) : "A general post, not tied to a specific event."}${request.idea?.concept ? `\nIdea: ${request.idea.concept}` : ""}${request.direction?.trim() ? `\nDirection from the marketer: ${request.direction.trim()}` : ""}
 
-BRAND KIT
-- Colours: ${colors || "not set: use a restrained palette of near-black, white and one accent"}
-- Typefaces: headings '${fonts.heading}', body '${fonts.body}'. They are already loaded; use these exact family names with a generic fallback.${georgian ? " For Georgian text add 'Noto Sans Georgian' as the next fallback." : ""}
-- Other loaded families you may use sparingly if the brand guidelines call for them: ${available.join(", ")}.
-- Logos:
-${logos.lines.length ? logos.lines.join("\n") : "  none on file: leave the logo out and set the school's short name in type instead, small."}
-  Use one logo, small, in the same corner on every slide. Choose the version made for what sits behind it (its name says which background it is for)${georgian ? "; prefer the Georgian version of the logo when there is one" : ""}. Never recolour, stretch, crop or redraw a logo.
-${patterns.lines.length ? `- Brand graphics (the school's own patterns; optional, as a band, corner or panel background, never over a face):\n${patterns.lines.join("\n")}\n` : ""}- Follow the brand guidelines in the knowledge base, including the school's own social post layouts, wherever they are described.
+LAYOUTS
+${layoutList}
 
-PHOTOS
+PHOTOS (attached above, in this order; refer to them by id)
+${photoLines.join("\n")}
+Every slide shows one of these photos, except list slides and, optionally, the closing slide. Use a different photo on each slide for as long as they last.
+${theme.badges.length ? `\nPARTNER AND PROGRAMME LOGOS (for badge)\n${theme.badges.map((badge) => `- ${badge.id}: ${badge.label}`).join("\n")}\nUse one only when the post is about that programme or partner.\n` : ""}
+${DESIGN_RULES}
 ${
-  photoLines.length
-    ? `These are real photographs from ${request.event ? "the event" : "the school's own events"}, attached above in this order. Reference them by the URL given.\n${photoLines.join("\n")}\n${count > 1 ? "Every slide" : "The design"} must be built on one of these photographs, shown large (at least half of the canvas, full-bleed or cropped into a brand shape). Never deliver a text-only ${count > 1 ? "slide" : "design"}, never invent or imply imagery that is not in these photos, and use a different photo on each slide for as long as they last.`
-    : "The school has no photographs on file yet. Make a typographic design on brand colours and brand graphics; do not use placeholder image boxes."
+  request.mediaType === "carousel" && request.only == null
+    ? `- This is a carousel of ${count} slides, used for sponsored posts. Slide 1 is the cover and must work on its own in the feed and on the profile grid: announcement, photo, spotlight or feature. Slides 2 to ${count - 1} make one point each (feature, speaker, list, statement or photo), each leaving people wanting the next. Slide ${count} is closing, with the call to action. Keep the same voice and rhythm across slides.`
+    : request.mediaType === "video"
+      ? "- This is a reel cover: one slide, usually photo or announcement, with the cover title as the headline. It shows cropped to 3:4 on the profile grid, so keep it bold and simple."
+      : "- One slide."
 }
-${playbook ? `\nFORMAT PLAYBOOK\n${playbook}\n` : ""}
-HOW TO DELIVER
-- Return ${count === 1 ? "one block" : `${count} blocks`} of the form <visual index="N" note="one line on the design choice">…</visual> and nothing outside ${count === 1 ? "it" : "them"}.
-- Inside each block: one <style> element, then a single root <div class="canvas">. The root is exactly ${canvas.width}px × ${canvas.height}px with position: relative and overflow: hidden. Size everything in px for this canvas; each block is rendered on its own and exported as a PNG at exactly this size.
-- Plain HTML and CSS only. No scripts, no external files, no URLs other than the photo and logo URLs listed here, no emoji, no placeholder boxes, no dummy text.
-- Photos go in <img> elements with object-fit: cover and an object-position that keeps the subject in frame. Put a gradient or solid panel behind text so every word is easy to read; never run text across a face.
-- All text stays real text. For this canvas: headlines ${vertical ? "84–130" : "68–112"}px, supporting text at least ${vertical ? 38 : 32}px, nothing important within 64px of an edge.${vertical ? " Keep text and logo out of the top 250px and bottom 340px, which the app interface covers." : ""}
-- Do not use backdrop-filter or CSS filter effects; they are lost on export.
-
-THE BAR
-The work of a senior brand designer at a leading independent school: one clear focal point, confident type hierarchy, generous space, photography carrying the emotion, colour used sparingly and on purpose.${count > 1 ? " The slides are one system: same grid, margins, type scale and logo position throughout, with slide 1 as the cover and a small progress marker on each slide." : ""}`;
+${playbook ? `\nFORMAT PLAYBOOK (the house rules for this format)\n${playbook}\n` : ""}
+Return exactly ${count} slide${count === 1 ? "" : "s"}.`;
 
   if (request.current?.length && (request.feedback?.trim() || request.only != null)) {
     const shown = request.only != null ? [request.current[request.only]].filter(Boolean) : request.current;
-    prompt += `\n\nThis is a revision. The current layout${shown.length > 1 ? "s are" : " is"} below. ${request.feedback?.trim() ? `Change request from the marketer: ${request.feedback.trim()}` : "Rebuild it for the canvas above, keeping the same design."}\nKeep everything that was not asked to change.\n\n${shown.map((visual, i) => `<current index="${request.only != null ? request.only + 1 : i + 1}">\n${visual.html}\n</current>`).join("\n\n")}`;
+    prompt += `\n\nThis is a revision. The current slide${shown.length > 1 ? "s are" : " is"} below as JSON. ${request.feedback?.trim() ? `Change request from the marketer: ${request.feedback.trim()}` : "Rebuild it, keeping the same design."}\nKeep everything that was not asked to change.\n\n${JSON.stringify(shown, null, 1)}`;
   }
   content.push(textBlock(prompt));
 
-  let buffer = "";
-  let emitted = 0;
-  const result = await claudeText(
-    {
-      task: "visual",
-      system: roleFor(settings.workspaceName),
-      knowledge: schoolKnowledge(request.school.id),
-      maxTokens: 64000,
-      messages: [{ role: "user", content }],
-    },
-    (delta) => {
-      if (!onVisual) return;
-      buffer += delta;
-      // Hand each slide over as soon as its closing tag arrives, so the UI fills in progressively.
-      const done = parseVisuals(buffer.slice(0, buffer.lastIndexOf("</visual>") + 9));
-      while (emitted < done.length) onVisual(done[emitted++]);
-    },
-  );
-  const visuals = parseVisuals(result.text);
-  if (!visuals.length) throw new AIError("Claude did not return a usable layout. Try again, or add more direction.", "claude");
-  if (onVisual) while (emitted < visuals.length) onVisual(visuals[emitted++]);
-
-  // A layout that came back without any of the photos gets one corrective pass.
-  if (photoIds.length && !request.corrective) {
-    for (const visual of visuals) {
-      if (usesPhoto(visual.html, photoIds)) continue;
-      const only = request.only ?? visual.index;
-      const current: { html: string }[] = [];
-      current[only] = { html: visual.html };
-      try {
-        const fixed = await designVisuals({
-          ...request,
-          current,
-          only,
-          corrective: true,
-          feedback: `${request.feedback?.trim() ? `${request.feedback.trim()}\n` : ""}This layout does not show any of the event's photographs. Rebuild it around one of the photos listed, shown large, keeping the same words and the same design system.`,
-        });
-        if (fixed.visuals[0] && usesPhoto(fixed.visuals[0].html, photoIds)) {
-          visual.html = fixed.visuals[0].html;
-          visual.note = fixed.visuals[0].note;
-          onVisual?.(visual);
-        }
-      } catch {
-        // The first version stands if the correction fails.
-      }
+  const result = await claudeJSON({
+    task: "visual",
+    system: roleFor(settings.workspaceName),
+    knowledge: schoolKnowledge(request.school.id),
+    schema: DesignOut,
+    maxTokens: 16000,
+    messages: [{ role: "user", content }],
+  });
+  const known = new Set(photoIds);
+  const unused = [...photoIds];
+  const specs = result.slides.slice(0, count).map((raw) => {
+    const spec = normalizeSpec(raw);
+    // Only photos we actually prepared, and every layout that needs a picture gets one.
+    if (spec.photo && !known.has(spec.photo.id)) spec.photo = null;
+    spec.people = spec.people.map((person) => ({ ...person, photo: person.photo && known.has(person.photo.id) ? person.photo : null }));
+    for (const id of photosOf(spec)) {
+      const at = unused.indexOf(id);
+      if (at >= 0) unused.splice(at, 1);
+    }
+    if (spec.badge && !theme.badges.some((badge) => badge.id === spec.badge)) spec.badge = "";
+    return spec;
+  });
+  for (const spec of specs) {
+    if (LAYOUT_GUIDE[spec.layout].photo === "required" && !photosOf(spec).length) {
+      const id = unused.shift() ?? photoIds[0];
+      const meta = media.find((item) => item.id === id)?.analysis_meta;
+      spec.photo = { id, focus_x: meta?.focal_x ?? 50, focus_y: meta?.focal_y ?? 40, zoom: 1 };
     }
   }
-  return { visuals, model: result.model };
+  if (!specs.length) throw new AIError("Claude did not return a usable layout. Try again, or add more direction.", "claude");
+  return { specs, model: claudeModel("visual") };
 }
 
 // ---- Visuals with Gemini image generation (alternative engine) ---------------

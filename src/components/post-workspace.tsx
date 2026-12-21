@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, PenLine, RefreshCw, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -15,7 +15,7 @@ import { useVisualFonts } from "./composer";
 import { PhotoChooser } from "./photo-chooser";
 import { useApp, useRefresh } from "./providers";
 import { Button, Confirm, Field, Input, Menu, MenuItem, MenuSeparator, Notice, Pill, Select, Textarea, Tooltip } from "./ui";
-import { VisualFrame, type VisualFrameHandle } from "./visual-frame";
+import { VisualFrame, type VisualFrameHandle, htmlToPng } from "./visual-frame";
 
 const STEPS = [
   { match: /knowledge|queued|starting/i, label: "Reading the knowledge base" },
@@ -218,6 +218,29 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     if (done) toast.success(`Downloaded ${visuals.length} slides`);
   };
 
+  // Visuals drawn from layouts can be drawn again in any size, with no new design.
+  const resizable = visuals.length > 0 && visuals.every((item) => item.kind === "html" && !!item.spec);
+  const downloadSizes = async () => {
+    setExporting(true);
+    const done = await attempt(async () => {
+      const { default: JSZip } = await import("jszip");
+      const zip = new JSZip();
+      const name = slugify(post.title);
+      for (const size of Object.values(CANVASES)) {
+        const drawn = await api<{ width: number; height: number; slides: { idx: number; html: string }[] }>(`posts/${post.id}/render?canvas=${size.id}`);
+        const folder = `${drawn.width}x${drawn.height} ${size.use}`;
+        for (const slide of drawn.slides) {
+          const blob = await htmlToPng(slide.html, { width: drawn.width, height: drawn.height }, fonts);
+          zip.file(`${folder}/${name}${drawn.slides.length > 1 ? `-${String(slide.idx + 1).padStart(2, "0")}` : ""}-${size.id}.png`, blob);
+        }
+      }
+      downloadBlob(await zip.generateAsync({ type: "blob" }), `${name}-all-sizes.zip`);
+      return true;
+    });
+    setExporting(false);
+    if (done) toast.success(`Downloaded ${Object.keys(CANVASES).length} sizes${visuals.length > 1 ? ` of ${visuals.length} slides` : ""}`);
+  };
+
   const finishEditing = async () => {
     const html = mainFrame.current?.currentHtml();
     setEditing(false);
@@ -355,18 +378,20 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
             </div>
           ) : visual ? (
             <>
-              <div className="mb-3 flex items-center gap-2">
-                <Select value={canvas} disabled={generating} onChange={(event) => run({ target: "visual", canvas: event.target.value })} className="w-[150px] shrink-0" aria-label="Size">
-                  {Object.values(CANVASES).map((item) => (
-                    <option key={item.id} value={item.id}>
-                      {item.label}
-                    </option>
-                  ))}
-                </Select>
+              <div className="mb-3 flex flex-wrap items-center gap-2">
+                <Tooltip label={resizable ? "The same design, drawn for another network's size" : "Redesigns the visual for this size"}>
+                  <Select value={canvas} disabled={generating} onChange={(event) => run({ target: "visual", canvas: event.target.value })} className="w-[156px] shrink-0" aria-label="Size">
+                    {Object.values(CANVASES).map((item) => (
+                      <option key={item.id} value={item.id}>
+                        {item.label}
+                      </option>
+                    ))}
+                  </Select>
+                </Tooltip>
                 <span className="hidden text-[12px] tabular-nums text-faint 2xl:inline">
                   {visual.width} × {visual.height}
                 </span>
-                <div className="ml-auto flex items-center gap-1.5">
+                <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
                   <Tooltip label="Choose the photos the design is built on: upload, Google Drive or the photo library">
                     <Button size="sm" icon={<Images />} disabled={generating || editing} onClick={() => setChoosing(true)}>
                       {chosen.length ? `Photos (${chosen.length})` : "Photos"}
@@ -385,16 +410,29 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                       </Tooltip>
                     )
                   ) : null}
-                  {visuals.length > 1 ? (
-                    <Tooltip label="Download every slide as a ZIP">
-                      <Button size="icon-sm" aria-label="All slides" loading={exporting} disabled={generating || editing} onClick={downloadAll}>
-                        {exporting ? null : <FileArchive />}
-                      </Button>
-                    </Tooltip>
-                  ) : null}
                   <Button size="sm" variant="primary" icon={<Download />} loading={exporting} disabled={generating || editing} onClick={download}>
                     PNG
                   </Button>
+                  {resizable || visuals.length > 1 ? (
+                    <Menu
+                      trigger={
+                        <Button size="icon-sm" variant="outline" aria-label="More downloads" disabled={generating || editing || exporting}>
+                          <FileArchive />
+                        </Button>
+                      }
+                    >
+                      {resizable ? (
+                        <MenuItem icon={<Ruler />} onSelect={downloadSizes}>
+                          All sizes, as a ZIP
+                        </MenuItem>
+                      ) : null}
+                      {visuals.length > 1 ? (
+                        <MenuItem icon={<FileArchive />} onSelect={downloadAll}>
+                          All slides in this size, as a ZIP
+                        </MenuItem>
+                      ) : null}
+                    </Menu>
+                  ) : null}
                 </div>
               </div>
 

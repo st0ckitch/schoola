@@ -58,10 +58,23 @@ function rangeCovers(range: string, codes: Set<number>): boolean {
  * The @font-face rules the layout actually uses, with the font files inlined. The export library
  * cannot work this out for a document inside a frame, so it is handed the result.
  */
+const faceKey = (family: string, weight: string, style: string, range: string) =>
+  `${family.replace(/["']/g, "").trim().toLowerCase()}|${weight.trim() || "400"}|${style.trim() || "normal"}|${range.replace(/\s+/g, "").toUpperCase()}`;
+
 async function embeddedFontCss(doc: Document): Promise<string> {
   const codes = new Set<number>();
   for (const char of doc.body.textContent ?? "") codes.add(char.codePointAt(0)!);
-  const blocks: string[] = [];
+  // Only the faces the layout actually uses have been loaded by the frame; the rest (other
+  // weights and styles of the same families) would only make the export slower.
+  const loaded = new Set<string>();
+  try {
+    doc.fonts?.forEach((face) => {
+      if (face.status === "loaded") loaded.add(faceKey(face.family, face.weight, face.style, face.unicodeRange === "U+0-10FFFF" ? "" : face.unicodeRange));
+    });
+  } catch {
+    // Without the font loading API every matching face is embedded, as before.
+  }
+  const candidates: { css: string; base: string; key: string }[] = [];
   for (const sheet of Array.from(doc.styleSheets)) {
     let rules: CSSRuleList;
     try {
@@ -71,19 +84,29 @@ async function embeddedFontCss(doc: Document): Promise<string> {
     }
     for (const rule of Array.from(rules)) {
       if (rule.type !== 5) continue; // CSSRule.FONT_FACE_RULE
-      const range = (rule as CSSFontFaceRule).style.getPropertyValue("unicode-range");
+      const style = (rule as CSSFontFaceRule).style;
+      const range = style.getPropertyValue("unicode-range");
       if (range && !rangeCovers(range, codes)) continue;
-      let css = rule.cssText;
-      for (const match of Array.from(css.matchAll(/url\((["']?)([^"')]+)\1\)/g))) {
-        if (match[2].startsWith("data:")) continue;
-        try {
-          css = css.replace(match[0], `url(${await asDataUrl(new URL(match[2], sheet.href ?? doc.baseURI).href)})`);
-        } catch {
-          // A font that cannot be fetched falls back to the next family in the stack.
-        }
-      }
-      blocks.push(css);
+      candidates.push({ css: rule.cssText, base: sheet.href ?? doc.baseURI, key: faceKey(style.getPropertyValue("font-family"), style.getPropertyValue("font-weight"), style.getPropertyValue("font-style"), range) });
     }
+  }
+  // Keep to the loaded faces only when every one of them can be found among the rules; if the
+  // browser names them differently, embedding everything is the safe choice.
+  const keys = new Set(candidates.map((item) => item.key));
+  const filter = loaded.size > 0 && [...loaded].every((key) => keys.has(key));
+  const blocks: string[] = [];
+  for (const item of candidates) {
+    if (filter && !loaded.has(item.key)) continue;
+    let css = item.css;
+    for (const match of Array.from(css.matchAll(/url\((["']?)([^"')]+)\1\)/g))) {
+      if (match[2].startsWith("data:")) continue;
+      try {
+        css = css.replace(match[0], `url(${await asDataUrl(new URL(match[2], item.base).href)})`);
+      } catch {
+        // A font that cannot be fetched falls back to the next family in the stack.
+      }
+    }
+    blocks.push(css);
   }
   return blocks.join("\n");
 }
@@ -128,6 +151,43 @@ async function waitForAssets(doc: Document) {
       }),
     ),
   );
+}
+
+async function rasterize(doc: Document, size: { width: number; height: number }): Promise<Blob> {
+  await waitForAssets(doc);
+  const { toBlob } = await import("html-to-image");
+  const options = { width: size.width, height: size.height, pixelRatio: 1, cacheBust: false, backgroundColor: "#ffffff", style: { margin: "0" }, fontEmbedCSS: await embeddedFontCss(doc) };
+  // Safari paints embedded images on the second pass only.
+  if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) await toBlob(doc.body, options);
+  const blob = await toBlob(doc.body, options);
+  if (!blob) throw new Error("The browser could not render this visual.");
+  return blob;
+}
+
+/**
+ * Renders layout markup to a PNG without showing it: a hidden frame loads the document, then it is
+ * rasterised like a visual on screen. Used to export the same design in other sizes.
+ */
+export async function htmlToPng(html: string, size: { width: number; height: number }, fonts: VisualFonts): Promise<Blob> {
+  const frame = document.createElement("iframe");
+  frame.setAttribute("sandbox", "allow-same-origin");
+  frame.setAttribute("aria-hidden", "true");
+  frame.tabIndex = -1;
+  Object.assign(frame.style, { position: "fixed", left: "-20000px", top: "0", width: `${size.width}px`, height: `${size.height}px`, border: "0", opacity: "0", pointerEvents: "none" });
+  const loaded = new Promise<void>((resolve, reject) => {
+    frame.onload = () => resolve();
+    setTimeout(() => reject(new Error("The visual took too long to load.")), 30_000);
+  });
+  frame.srcdoc = buildVisualDocument(html, size, fonts);
+  document.body.appendChild(frame);
+  try {
+    await loaded;
+    const doc = frame.contentDocument;
+    if (!doc?.body) throw new Error("The visual could not be loaded.");
+    return await rasterize(doc, size);
+  } finally {
+    frame.remove();
+  }
 }
 
 /**
@@ -175,14 +235,7 @@ export const VisualFrame = React.forwardRef<VisualFrameHandle, Props>(function V
         }
         const doc = frame.current?.contentDocument;
         if (!doc?.body) throw new Error("The visual is still loading. Try again in a moment.");
-        await waitForAssets(doc);
-        const { toBlob } = await import("html-to-image");
-        const options = { width: visual.width, height: visual.height, pixelRatio: 1, cacheBust: false, backgroundColor: "#ffffff", style: { margin: "0" }, fontEmbedCSS: await embeddedFontCss(doc) };
-        // Safari paints embedded images on the second pass only.
-        if (/^((?!chrome|android).)*safari/i.test(navigator.userAgent)) await toBlob(doc.body, options);
-        const blob = await toBlob(doc.body, options);
-        if (!blob) throw new Error("The browser could not render this visual.");
-        return blob;
+        return rasterize(doc, visual);
       },
     }),
     [visual],

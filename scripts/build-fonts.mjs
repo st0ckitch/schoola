@@ -10,7 +10,7 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = path.join(root, "public", "brand-fonts");
 const SUBSETS = ["latin", "latin-ext", "cyrillic", "cyrillic-ext", "georgian"];
 
-/** @type {{family: string, pkg: string, category: string, weights?: number[]}[]} */
+/** @type {{family: string, pkg?: string, local?: string, faces?: {file: string, weight: number, style: string}[], category: string, weights?: number[]}[]} */
 const FONTS = [
   { family: "Inter", pkg: "@fontsource-variable/inter", category: "Sans" },
   { family: "Montserrat", pkg: "@fontsource-variable/montserrat", category: "Sans" },
@@ -42,7 +42,23 @@ const FONTS = [
   { family: "Anton", pkg: "@fontsource/anton", category: "Display", weights: [400] },
   { family: "Noto Sans Georgian", pkg: "@fontsource-variable/noto-sans-georgian", category: "Georgian" },
   { family: "Noto Serif Georgian", pkg: "@fontsource-variable/noto-serif-georgian", category: "Georgian" },
-  { family: "FiraGO", pkg: "@fontsource/firago", category: "Georgian", weights: [300, 400, 500, 600, 700, 800] },
+  // The npm package of FiraGO carries Latin only; the official files (vendor/fonts/firago) add its
+  // Georgian, including the capital forms that post headlines use.
+  {
+    family: "FiraGO",
+    local: "vendor/fonts/firago",
+    category: "Georgian",
+    faces: [
+      { file: "FiraGO-Regular.woff2", weight: 400, style: "normal" },
+      { file: "FiraGO-Medium.woff2", weight: 500, style: "normal" },
+      { file: "FiraGO-SemiBold.woff2", weight: 600, style: "normal" },
+      { file: "FiraGO-Bold.woff2", weight: 700, style: "normal" },
+      { file: "FiraGO-ExtraBold.woff2", weight: 800, style: "normal" },
+      { file: "FiraGO-Italic.woff2", weight: 400, style: "italic" },
+      { file: "FiraGO-SemiBoldItalic.woff2", weight: 600, style: "italic" },
+      { file: "FiraGO-BoldItalic.woff2", weight: 700, style: "italic" },
+    ],
+  },
 ];
 
 const slugify = (s) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
@@ -62,6 +78,26 @@ fs.mkdirSync(path.join(root, "src", "lib"), { recursive: true });
 
 const catalog = [];
 for (const font of FONTS) {
+  if (font.local) {
+    // Fonts kept in the repository: every face is copied as it is, with no unicode-range, since
+    // each file covers every script the family supports.
+    const slug = slugify(font.family);
+    const blocks = [];
+    fs.mkdirSync(path.join(outDir, slug), { recursive: true });
+    for (const face of font.faces ?? []) {
+      const src = path.join(root, font.local, face.file);
+      if (!fs.existsSync(src)) continue;
+      fs.copyFileSync(src, path.join(outDir, slug, face.file));
+      blocks.push(`@font-face {\n  font-family: '${font.family}';\n  font-style: ${face.style};\n  font-display: swap;\n  font-weight: ${face.weight};\n  src: url(/brand-fonts/${slug}/${face.file}) format('woff2');\n}`);
+    }
+    if (!blocks.length) {
+      console.warn(`[fonts] ${font.local} has no font files, skipping ${font.family}`);
+      continue;
+    }
+    fs.writeFileSync(path.join(outDir, `${slug}.css`), blocks.join("\n") + "\n");
+    catalog.push({ family: font.family, slug, category: font.category, css: `/brand-fonts/${slug}.css`, georgian: true, cyrillic: true });
+    continue;
+  }
   const pkgDir = path.join(root, "node_modules", font.pkg);
   if (!fs.existsSync(pkgDir)) {
     console.warn(`[fonts] ${font.pkg} is not installed, skipping ${font.family}`);

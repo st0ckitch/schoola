@@ -254,7 +254,7 @@ export const FONT_CATALOG: CatalogFont[] = [
     "slug": "firago",
     "category": "Georgian",
     "css": "/brand-fonts/firago.css",
-    "georgian": false,
-    "cyrillic": false
+    "georgian": true,
+    "cyrillic": true
   }
 ];

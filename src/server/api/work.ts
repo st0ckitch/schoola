@@ -1,8 +1,10 @@
 // Endpoints for the three production tools: Post Ideas, Post Generator and Brief Generator.
-import type { Brief, EventItem, Idea, Platform, Post, Visual } from "@/lib/types";
+import type { Brief, EventItem, Idea, Platform, Post, School, Visual } from "@/lib/types";
 import { BRIEF_DELIVERABLES, CANVASES, type CanvasId } from "@/lib/constants";
 import { logActivity } from "../activity";
-import { sanitizeVisual } from "../ai/create";
+import { contentLanguage, sanitizeVisual } from "../ai/create";
+import { applyEdits, preparePhotos, renderSlide, renderSlides } from "../design/render";
+import { type SlideSpec, normalizeSpec, photosOf } from "../design/spec";
 import { all, find, get, insert, list, remove, update } from "../db";
 import { badRequest, notFound, oneOf, requireString, route } from "../http";
 import { uploadPath } from "../paths";
@@ -306,8 +308,54 @@ route("PATCH", "visuals/:id", async (ctx) => {
   const body = await ctx.json();
   if (typeof body.html !== "string" || visual.kind !== "html") throw badRequest("Nothing to update");
   removeStored(visual.export_path);
-  update("visuals", visual.id, { html: sanitizeVisual(body.html.slice(0, 400_000)), export_path: null, updated_at: now() });
+  const post = find<Post>("posts", visual.post_id);
+  const school = post ? find<School>("schools", post.school_id) : undefined;
+  if (visual.spec && post && school) {
+    // A layout keeps its design: the typed words go into its spec and it is drawn again, so the
+    // text fits and every other size of the visual gets the same words.
+    const spec = applyEdits(normalizeSpec(visual.spec as Partial<SlideSpec>), body.html.slice(0, 400_000));
+    const all = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
+    const georgian = contentLanguage(post.language, school).primary === "Georgian";
+    const photos = await preparePhotos(photosOf(spec));
+    const html = renderSlide(spec, { school, georgian, width: visual.width, height: visual.height, photos, index: visual.idx, total: all.length, seed: post.id });
+    update("visuals", visual.id, { html, spec, export_path: null, updated_at: now() });
+  } else {
+    update("visuals", visual.id, { html: sanitizeVisual(body.html.slice(0, 400_000)), export_path: null, updated_at: now() });
+  }
   return presentVisual(find<VisualRow>("visuals", visual.id)!);
+});
+
+/**
+ * The post's visual drawn for another canvas, without saving: used to export the same design in
+ * every size the networks need.
+ */
+route("GET", "posts/:id/render", async (ctx) => {
+  const post = find<Post>("posts", ctx.params.id);
+  if (!post) throw notFound("Post not found");
+  const school = find<School>("schools", post.school_id);
+  if (!school) throw notFound("School not found");
+  const canvasId = oneOf(ctx.query.get("canvas") ?? "portrait", Object.keys(CANVASES) as CanvasId[], "Size") as CanvasId;
+  const canvas = CANVASES[canvasId];
+  const rows = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
+  if (!rows.length || rows.some((row) => !row.spec)) throw badRequest("This visual was not built from layouts, so it has only its own size. Redesign it to get every size.");
+  const specs = rows.map((row) => normalizeSpec(row.spec as Partial<SlideSpec>));
+  const georgian = contentLanguage(post.language, school).primary === "Georgian";
+  const html = await renderSlides(specs, { school, georgian, width: canvas.width, height: canvas.height, seed: post.id });
+  return { canvas: canvasId, width: canvas.width, height: canvas.height, slides: html.map((markup, idx) => ({ idx, html: markup })) };
+});
+
+/** Draws layouts from specs as given, for previews and for checking the layouts themselves. */
+route("POST", "design/preview", async (ctx) => {
+  const body = await ctx.json();
+  const school = find<School>("schools", requireString(body.school_id, "School"));
+  if (!school) throw notFound("School not found");
+  const canvasId = oneOf(body.canvas ?? "portrait", Object.keys(CANVASES) as CanvasId[], "Size") as CanvasId;
+  const canvas = CANVASES[canvasId];
+  const specs = (Array.isArray(body.specs) ? body.specs : []).slice(0, 12).map((spec: Partial<SlideSpec>) => normalizeSpec(spec));
+  if (!specs.length) throw badRequest("No slides to draw");
+  const georgian = contentLanguage(typeof body.language === "string" ? body.language : null, school).primary === "Georgian";
+  const html = await renderSlides(specs, { school, georgian, width: canvas.width, height: canvas.height, seed: typeof body.seed === "string" ? body.seed : "preview" });
+  return { canvas: canvasId, width: canvas.width, height: canvas.height, slides: html.map((markup, idx) => ({ idx, html: markup, spec: specs[idx] })) };
 });
 
 route("GET", "visuals/:id/image", (ctx) => {

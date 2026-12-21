@@ -36,7 +36,7 @@ function eventLine(event: EventItem, counts: { images: number; videos: number })
       ? `${event.starts_on} to ${event.ends_on}`
       : event.starts_on
     : "date not set";
-  let text = `- [${event.id}] ${date} · ${event.title}${event.category ? ` (${event.category})` : ""}${event.audience ? ` · for ${clip(event.audience, 80)}` : ""}${event.highlight ? " · HIGHLIGHT" : ""}\n`;
+  let text = `- [${event.id}] ${date} · ${event.title}${event.category ? ` (${event.category})` : ""}${event.audience ? ` · for ${clip(event.audience, 80)}` : ""}${event.highlight ? " · HIGHLIGHT" : ""}${event.sponsored ? " · SPONSORED" : ""}\n`;
   if (event.purpose) text += `  Purpose: ${clip(event.purpose, 400)}\n`;
   const details = event.description || event.ai_summary;
   if (details) text += `  Details: ${clip(details, 500)}\n`;
@@ -167,7 +167,7 @@ export function describeMedia(item: Pick<MediaItem, "id" | "name" | "kind" | "wi
 export function eventBrief(eventId: string, options: { media?: boolean; limit?: number } = {}): string {
   const event = find<EventItem>("events", eventId);
   if (!event) return "";
-  let text = `EVENT [${event.id}]: ${event.title}${event.highlight ? " (marked HIGHLIGHT by the team)" : ""}\n`;
+  let text = `EVENT [${event.id}]: ${event.title}${event.highlight ? " (marked HIGHLIGHT by the team)" : ""}${event.sponsored ? " (SPONSORED: its post is promoted with paid reach)" : ""}\n`;
   text += bullet("Dates", [event.starts_on, event.ends_on && event.ends_on !== event.starts_on ? `to ${event.ends_on}` : null].filter(Boolean).join(" ") || "not set");
   text += bullet("Time", event.time_text);
   text += bullet("Location", event.location);

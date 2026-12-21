@@ -18,7 +18,7 @@ import { isISODate, now, pick, todayIn, uid } from "../util";
 
 // ---- Events -----------------------------------------------------------------------
 
-const EVENT_FIELDS = ["title", "starts_on", "ends_on", "time_text", "location", "purpose", "description", "audience", "key_messages", "highlight", "priority", "category", "archived"];
+const EVENT_FIELDS = ["title", "starts_on", "ends_on", "time_text", "location", "purpose", "description", "audience", "key_messages", "highlight", "sponsored", "priority", "category", "archived"];
 const LOCKABLE = ["title", "starts_on", "ends_on", "time_text", "location", "purpose", "description", "audience", "key_messages", "category"];
 
 const EVENT_SELECT = `
@@ -110,6 +110,7 @@ route("PATCH", "events/:id", async (ctx) => {
     for (const key of Object.keys(patch)) if (LOCKABLE.includes(key)) locked.add(key);
     patch.locked = [...locked];
   }
+  if ("sponsored" in patch) patch.sponsored = !!patch.sponsored;
   update("events", event.id, { ...patch, updated_at: now() });
   if ("highlight" in patch && !!patch.highlight !== event.highlight) {
     logActivity({ user: ctx.user, school_id: event.school_id, type: "event.highlight", entity: "event", entity_id: event.id, title: `${patch.highlight ? "Highlighted" : "Removed highlight from"} “${event.title}”` });

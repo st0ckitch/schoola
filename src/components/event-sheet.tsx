@@ -1,6 +1,6 @@
 "use client";
 
-import { CalendarDays, CalendarSync, Check, Clapperboard, CloudUpload, ExternalLink, FolderSync, Newspaper, ScanEye, Sparkles, Star, Trash2, TriangleAlert, Upload } from "lucide-react";
+import { CalendarDays, CalendarSync, Check, Clapperboard, CloudUpload, ExternalLink, FolderSync, Megaphone, Newspaper, ScanEye, Sparkles, Star, Trash2, TriangleAlert, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -169,6 +169,13 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
     await after();
   };
 
+  const setSponsored = async (sponsored: boolean) => {
+    if (!event) return;
+    void mutate({ event: { ...event, sponsored }, media }, { revalidate: false });
+    await attempt(() => api(`events/${event.id}`, { method: "PATCH", body: { sponsored } }));
+    await after();
+  };
+
   const analyse = async () => {
     if (!event) return;
     setBusy("analyse");
@@ -271,19 +278,35 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
           </div>
         ) : (
           <div className="space-y-7">
-            <div className="flex items-center justify-between gap-4 rounded-[20px] border border-line bg-wash/70 p-4">
-              <div className="flex items-start gap-3">
-                <span className={`mt-0.5 flex size-9 items-center justify-center rounded-full ${event.highlight ? "bg-lime text-ink" : "bg-ink/[0.05] text-muted"}`}>
-                  <Star className="size-4" />
-                </span>
-                <div>
-                  <div className="text-[14px] font-medium">Highlight on social media</div>
-                  <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
-                    {event.highlight ? "Gets a full arc: teaser, day-of coverage and a video-led recap." : "Off: the planner gives this event one light post at most."}
-                  </p>
+            <div className="divide-y divide-line rounded-[20px] border border-line bg-wash/70">
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div className="flex items-start gap-3">
+                  <span className={`mt-0.5 flex size-9 items-center justify-center rounded-full ${event.highlight ? "bg-lime text-ink" : "bg-ink/[0.05] text-muted"}`}>
+                    <Star className="size-4" />
+                  </span>
+                  <div>
+                    <div className="text-[14px] font-medium">Highlight on social media</div>
+                    <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
+                      {event.highlight ? "Comes first in the plan, with a reel wherever footage allows. Still one post: one event, one visual." : "Off: the planner gives it a post only when there is something worth saying."}
+                    </p>
+                  </div>
                 </div>
+                <Switch checked={event.highlight} onCheckedChange={setHighlight} label="Highlight on social media" />
               </div>
-              <Switch checked={event.highlight} onCheckedChange={setHighlight} label="Highlight on social media" />
+              <div className="flex items-center justify-between gap-4 p-4">
+                <div className="flex items-start gap-3">
+                  <span className={`mt-0.5 flex size-9 items-center justify-center rounded-full ${event.sponsored ? "bg-lime text-ink" : "bg-ink/[0.05] text-muted"}`}>
+                    <Megaphone className="size-4" />
+                  </span>
+                  <div>
+                    <div className="text-[14px] font-medium">Sponsored</div>
+                    <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
+                      {event.sponsored ? "Its post is promoted with paid reach, so it can be a carousel." : "Off: a reel or a static post. Carousels are only for sponsored events."}
+                    </p>
+                  </div>
+                </div>
+                <Switch checked={!!event.sponsored} onCheckedChange={setSponsored} label="Sponsored" />
+              </div>
             </div>
 
             {!event.highlight && event.suggest_highlight && event.suggest_reason ? (

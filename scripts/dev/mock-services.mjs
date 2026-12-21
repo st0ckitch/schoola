@@ -58,6 +58,8 @@ const sessions = new Map();
 // calendardenied=1: the calendar is not shared with the connection; calendaroff=1: the Calendar
 // API is not enabled; nocalendar=1: the person unticks Calendar on Google's sign-in page.
 const control = { quota: false, readonly: false, calendardenied: false, calendaroff: false, nocalendar: false };
+/** How many times each kind of Claude task was asked for, read at /stats by the tests. */
+const stats = { design: 0, plan: 0, copy: 0 };
 const newId = () => `w${crypto.randomBytes(13).toString("hex")}`;
 function addWritten(node) {
   written.set(node.id, node);
@@ -373,14 +375,15 @@ function brandInfo(text) {
 
 function parseEvents(text) {
   const events = [];
-  const pattern = /EVENT \[(evt_[a-z0-9]+)\]: (.+?)( \(marked HIGHLIGHT[^)]*\))?\n([\s\S]*?)(?=\nEVENT \[|\nALREADY SCHEDULED|$)/g;
+  const pattern = /EVENT \[(evt_[a-z0-9]+)\]: (.+?)( \(marked HIGHLIGHT[^)]*\))?( \(SPONSORED[^)]*\))?\n([\s\S]*?)(?=\nEVENT \[|\nALREADY SCHEDULED|$)/g;
   let match;
   while ((match = pattern.exec(text))) {
-    const body = match[4];
+    const body = match[5];
     events.push({
       id: match[1],
       title: match[2].trim(),
       highlight: !!match[3],
+      sponsored: !!match[4],
       date: body.match(/- Dates: (\d{4}-\d{2}-\d{2})/)?.[1] ?? null,
       videos: [...body.matchAll(/- \[(med_[a-z0-9]+)\] VIDEO/g)].map((m) => m[1]),
       photos: [...body.matchAll(/- \[(med_[a-z0-9]+)\] PHOTO/g)].map((m) => m[1]),
@@ -407,9 +410,19 @@ function plan(text) {
     }
     ideas.push({ event_id: event.id, title, format, phase, platforms: format === "story" ? ["instagram", "facebook"] : all, date, time, hook, concept, caption_angle: angle, media_ids: media, needs_production: production, rationale });
   };
+  // "MOCK:ARCS" in the marketer's note brings back the old several-posts-per-event plans, to check
+  // that the server keeps one post per event whatever the model proposes.
+  const arcs = text.includes("MOCK:ARCS");
   for (const event of parseEvents(text.split("EVENTS TO PLAN AROUND")[1] ?? "")) {
     if (!event.date) continue;
     const theme = themeFor(event.title);
+    if (!arcs) {
+      // One event, one post: a carousel only when it is sponsored, a reel when there is footage.
+      const format = event.sponsored && event.photos.length >= 3 ? "carousel" : event.videos.length ? "video" : "static";
+      const before = /open day|fair|webinar|workshop|concert|meeting/i.test(event.title);
+      push(event, before ? -4 : 1, format, before ? "teaser" : "recap", before ? "12:30" : "19:00", before ? `${event.title}: join us` : `${event.title} in pictures`, theme.headline, format === "carousel" ? "Five photographs with one line each, ending on the call to action." : format === "video" ? "The best moments cut to music, ending on an end card." : "One strong photograph with a short headline, the date and the place.", "What it is, when and where, and what to do next.", format === "carousel" ? event.photos.slice(0, 6) : format === "video" ? event.videos.slice(0, 3) : event.photos.slice(0, 1), format === "video" && event.videos.length === 0, `One post for this event: ${format === "carousel" ? "sponsored, so a carousel" : format === "video" ? "footage on file, so a reel" : "a static post"}.`);
+      continue;
+    }
     if (event.highlight) {
       push(event, -4, "static", "teaser", "12:30", `Save the date: ${event.title}`, `${event.title} is almost here.`, "A clean announcement with the date, time and place over the strongest photo from last time.", "Tell families exactly when and where, and why it is worth coming.", event.photos.slice(0, 1), false, "A static is the clearest way to land a date four days out.");
       push(event, -2, "video", "teaser", "19:00", `Behind the scenes: ${event.title}`, "Two days to go. Here is what rehearsals look like.", "Fast cuts of preparation: hands, faces, the room filling up. Ends on the date.", "Build anticipation by showing the work that goes in.", event.videos.slice(0, 2), event.videos.length === 0, "Video first: a rehearsal reel will travel further than another graphic.");
@@ -423,7 +436,7 @@ function plan(text) {
   }
   ideas.sort((a, b) => (a.date + a.time).localeCompare(b.date + b.time));
   const videos = ideas.filter((idea) => idea.format === "video").length;
-  return { summary: `Each highlighted event gets a teaser, day-of stories and a recap led by video; the others get one light post. ${videos} of the ${ideas.length} posts are video.`, ideas };
+  return { summary: arcs ? `Each highlighted event gets a teaser, day-of stories and a recap led by video; the others get one light post. ${videos} of the ${ideas.length} posts are video.` : `One post per event, ${videos} of them reels; carousels only for sponsored events.`, ideas };
 }
 
 function copy(text) {
@@ -523,82 +536,59 @@ function copy(text) {
   return out;
 }
 
-function visuals(text) {
-  const [, w, h] = text.match(/Canvas: (\d+) × (\d+) px/) ?? [null, "1080", "1350"];
-  const W = Number(w);
-  const H = Number(h);
-  const single = text.match(/Design slide (\d+) of a carousel/);
-  const count = single ? 1 : Number(text.match(/Return (\d+) blocks/)?.[1] ?? 1);
+const MONTHS = {
+  English: ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"],
+  Georgian: ["იანვარი", "თებერვალი", "მარტი", "აპრილი", "მაისი", "ივნისი", "ივლისი", "აგვისტო", "სექტემბერი", "ოქტომბერი", "ნოემბერი", "დეკემბერი"],
+};
+
+/** Layout specs for a post visual, the way the design step asks for them. */
+function designSpecs(text) {
+  const count = Number(text.match(/Return exactly (\d+) slide/)?.[1] ?? 1);
+  const georgian = /Language of everything on the visual: Georgian/.test(text);
+  const photos = [...new Set([...text.matchAll(/PHOTO (med_[a-z0-9]+)/g)].map((m) => m[1]))];
   const says = text.split("WHAT IT SAYS")[1]?.split("WHAT IT IS FOR")[0] ?? "";
-  const colour = (name, fallback) => text.match(new RegExp(`${name} (#[0-9a-fA-F]{6})`))?.[1] ?? fallback;
-  const primary = colour("primary", "#12284C");
-  const accent = colour("accent", "#E8B44A");
-  const secondary = colour("secondary", "#B5121B");
-  const [, heading, bodyFont] = text.match(/headings '([^']+)', body '([^']+)'/) ?? [null, "Inter", "Inter"];
-  const photos = [...text.matchAll(/- (med_[a-z0-9]+): (\/api\/media\/\S+)/g)].map((m) => m[2]);
-  const logo = text.match(/- "[^"]+": (\/api\/assets\/[^\s(]+)/)?.[1];
-  const short = /for British International School of Tbilisi/.test(text) ? "BIST" : "BGA";
-  const revised = /This is a revision/.test(text);
-  const s = W / 1080;
-  const px = (n) => `${Math.round(n * s)}px`;
-  const esc = (t) => String(t ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;");
-  const brand = logo ? `<img class="logo" src="${logo}" alt="">` : `<div class="mark">${short}</div>`;
-  const base = `.canvas{width:${W}px;height:${H}px;position:relative;overflow:hidden;font-family:'${bodyFont}',sans-serif;color:#fff;background:${primary}}
-.canvas img.bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.logo{position:absolute;top:${px(64)};left:${px(64)};height:${px(84)};width:auto;background:#fff;border-radius:${px(18)};padding:${px(12)}}
-.mark{position:absolute;top:${px(64)};left:${px(64)};font-family:'${heading}',sans-serif;font-weight:800;font-size:${px(34)};letter-spacing:.08em;background:#fff;color:${primary};padding:${px(14)} ${px(22)};border-radius:${px(16)}}
-h1{font-family:'${heading}',sans-serif;font-weight:800;line-height:1.02;letter-spacing:-.02em;margin:0}
-.cta{display:inline-block;background:${accent};color:${primary};font-family:'${heading}',sans-serif;font-weight:700;font-size:${px(34)};padding:${px(20)} ${px(38)};border-radius:${px(999)}}
-.dots{position:absolute;right:${px(64)};top:${px(84)};display:flex;gap:${px(10)}}.dots i{width:${px(14)};height:${px(14)};border-radius:50%;background:rgba(255,255,255,.4)}.dots i.on{background:#fff;width:${px(40)};border-radius:${px(10)}}`;
-  const vertical = H / W > 1.6;
-  const safeBottom = vertical ? 380 : 84;
-
-  const cover = (title, sub, cta, photo, dots) => `<style>${base}
-.shade{position:absolute;inset:0;background:linear-gradient(180deg,rgba(0,0,0,.05) 30%,${primary}f2 88%)}
-.copy{position:absolute;left:${px(72)};right:${px(72)};bottom:${px(safeBottom)}}
-.kicker{font-size:${px(30)};font-weight:600;letter-spacing:.14em;text-transform:uppercase;opacity:.85;margin-bottom:${px(22)}}
-h1{font-size:${px(vertical ? 118 : revised ? 92 : 104)}}
-.sub{font-size:${px(36)};line-height:1.35;margin:${px(26)} 0 ${px(38)};opacity:.92;max-width:${px(860)}}</style>
-<div class="canvas">${photo ? `<img class="bg" src="${photo}" style="object-position:50% 40%" alt="">` : ""}<div class="shade"></div>${brand}${dots ?? ""}
-<div class="copy"><div class="kicker">${short} · ${revised ? "Updated" : "This term"}</div><h1>${esc(title)}</h1>${sub ? `<p class="sub">${esc(sub)}</p>` : `<div style="height:${px(34)}"></div>`}${cta ? `<span class="cta">${esc(cta)}</span>` : ""}</div></div>`;
-
-  const split = (title, body, photo, n, dots, flip) => `<style>${base}
-.canvas{background:#F7F4EE;color:${primary}}
-.photo{position:absolute;left:${px(56)};right:${px(56)};${flip ? "bottom" : "top"}:${px(56)};height:${Math.round(H * 0.56)}px;border-radius:${px(44)};overflow:hidden}
-.photo img{width:100%;height:100%;object-fit:cover}
-.copy{position:absolute;left:${px(72)};right:${px(72)};${flip ? "top" : "bottom"}:${px(flip ? 190 : 96)}}
-.num{font-family:'${heading}',sans-serif;font-weight:800;font-size:${px(40)};color:${secondary};margin-bottom:${px(18)}}
-h1{font-size:${px(76)}}
-p{font-size:${px(36)};line-height:1.35;margin:${px(22)} 0 0;color:#3b4252}
-.dots i{background:${primary}33}.dots i.on{background:${primary}}
-.mark,.logo{top:auto;bottom:${px(flip ? 64 : -400)};display:${flip ? "block" : "none"}}</style>
-<div class="canvas"><div class="photo">${photo ? `<img src="${photo}" alt="">` : `<div style="width:100%;height:100%;background:${primary}"></div>`}</div>${dots ?? ""}
-<div class="copy"><div class="num">${String(n).padStart(2, "0")}</div><h1>${esc(title)}</h1><p>${esc(body)}</p></div></div>`;
-
-  const closing = (title, body, cta, dots) => `<style>${base}
-.ring{position:absolute;right:${px(-180)};top:${px(-180)};width:${px(620)};height:${px(620)};border-radius:50%;border:${px(60)} solid ${accent};opacity:.9}
-.copy{position:absolute;left:${px(72)};right:${px(72)};bottom:${px(safeBottom + 40)}}
-h1{font-size:${px(96)}}p{font-size:${px(38)};line-height:1.35;margin:${px(26)} 0 ${px(44)};opacity:.9}</style>
-<div class="canvas"><div class="ring"></div>${brand}${dots ?? ""}<div class="copy"><h1>${esc(title)}</h1><p>${esc(body)}</p><span class="cta">${esc(cta || "Find out more")}</span></div></div>`;
-
-  const slides = [...says.matchAll(/Slide (\d+): "([^"]*)"(?:, then: "([^"]*)")?/g)].map((m) => ({ n: Number(m[1]), title: m[2], body: m[3] ?? "" }));
-  const cta = says.match(/Call to action[^:]*: "([^"]*)"/)?.[1] ?? "";
-  const blocks = [];
-  if (slides.length) {
-    const total = single ? Number(text.match(/(\d+)-slide/)?.[1] ?? 6) : slides.length;
-    slides.forEach((slide, i) => {
-      const n = slide.n;
-      const dots = `<div class="dots">${Array.from({ length: Math.min(total, 8) }, (_, d) => `<i${d === n - 1 ? ' class="on"' : ""}></i>`).join("")}</div>`;
-      const photo = photos.length ? photos[(n - 1) % photos.length] : null;
-      const html = n === 1 ? cover(slide.title, slide.body, "Swipe →", photo, dots) : n === total && !/does not show any of the event's photographs/.test(text) ? closing(slide.title, slide.body, cta, dots) : split(slide.title, slide.body, photo, n, dots, n % 2 === 1);
-      blocks.push(`<visual index="${i + 1}" note="${n === 1 ? "Cover: full-bleed photo with the promise in large type" : n === total ? "Closing slide on brand colour with the call to action" : "Photo-led slide, one moment and one line"}">\n${html}\n</visual>`);
-    });
-  } else {
-    const title = says.match(/(?:Headline|Cover title): "([^"]*)"/)?.[1] ?? "Untitled";
-    const sub = says.match(/Supporting line[^:]*: "([^"]*)"/)?.[1] ?? "";
-    for (let i = 0; i < count; i++) blocks.push(`<visual index="${i + 1}" note="Full-bleed photo, headline on a brand-colour gradient, logo top left">\n${cover(title, sub, cta, photos[0] ?? null, "")}\n</visual>`);
+  const about = text.split("WHAT IT IS FOR")[1]?.split("LAYOUTS")[0] ?? "";
+  const field = (label) => about.match(new RegExp(`- ${label}: (.+)`))?.[1]?.trim() ?? "";
+  const blank = { eyebrow: "", headline: [], subtitle: "", body: "", stat: "", chips: [], people: [], photo: null, groups: [], cta: "", badge: "", tag: "", decor: "none", note: "" };
+  const photo = (i, zoom = 1) => (photos.length ? { id: photos[i % photos.length], focus_x: 50, focus_y: 40, zoom } : null);
+  const lines = (t) => {
+    const words = String(t || "").split(/\s+/).filter(Boolean);
+    if (words.length <= 3) return [{ text: words.join(" "), mark: "bar" }];
+    const cut = Math.ceil(words.length / 2);
+    return [{ text: words.slice(0, cut).join(" "), mark: "bar" }, { text: words.slice(cut).join(" "), mark: "none" }];
+  };
+  if (/This is a revision/.test(text)) {
+    const start = text.lastIndexOf("\n[");
+    let current = [];
+    try {
+      current = JSON.parse(text.slice(start + 1));
+    } catch {
+      current = [];
+    }
+    const wish = text.match(/Change request from the marketer: (.+)/)?.[1] ?? "Rebuilt";
+    return { slides: current.slice(0, count).map((slide) => ({ ...blank, ...slide, headline: (slide.headline ?? []).map((line) => ({ ...line, mark: line.mark === "bar" ? "soft" : line.mark })), note: `Revised: ${wish}` })) };
   }
-  return blocks.join("\n\n");
+  const chips = [];
+  const date = field("Dates").match(/(\d{4})-(\d{2})-(\d{2})/);
+  if (date) chips.push({ text: `${Number(date[3])} ${MONTHS[georgian ? "Georgian" : "English"][Number(date[2]) - 1]}`, icon: "date", flag: "" });
+  if (field("Time") && field("Time") !== "not set") chips.push({ text: field("Time"), icon: "time", flag: "" });
+  if (field("Location")) chips.push({ text: field("Location"), icon: "place", flag: "" });
+  const headline = says.match(/(?:Headline|Cover title): "([^"]*)"/)?.[1] ?? "";
+  const sub = says.match(/Supporting line[^:]*: "([^"]*)"/)?.[1] ?? "";
+  const cta = says.match(/Call to action[^:]*: "([^"]*)"/)?.[1] ?? "";
+  const slides = [...says.matchAll(/Slide (\d+): "([^"]*)"(?:, then: "([^"]*)")?/g)].map((m) => ({ n: Number(m[1]), title: m[2], body: m[3] ?? "" }));
+  if (slides.length && count > 1) {
+    const out = slides.slice(0, count).map((slide, i) => {
+      if (i === 0) return { ...blank, layout: "photo", headline: lines(slide.title), photo: photo(0), tag: field("Location") ? "" : "", note: "Cover: the strongest photo under the promise" };
+      if (i === count - 1) return { ...blank, layout: "closing", headline: lines(slide.title), body: slide.body, cta: cta || "Find out more", photo: photo(i), note: "Closing slide with the call to action" };
+      return { ...blank, layout: i % 2 ? "feature" : "statement", headline: lines(slide.title), body: slide.body, stat: i % 2 ? "" : String(i + 1).padStart(2, "0"), photo: photo(i), note: "One point per slide, a new photo each time" };
+    });
+    return { slides: out };
+  }
+  const single = chips.length
+    ? { ...blank, layout: "announcement", eyebrow: "", headline: lines(headline), subtitle: sub, chips: chips.slice(0, 3), photo: photo(0, 1.2), cta, note: "Event announcement: date and place on white chips, photo in the circle" }
+    : { ...blank, layout: "photo", headline: lines(headline), body: sub, photo: photo(0), note: "One strong photo with the headline above it" };
+  return { slides: Array.from({ length: count }, () => single) };
 }
 
 function brief(text) {
@@ -711,17 +701,17 @@ function answerClaude(body) {
   const text = `${system}\n${user}`;
   const props = body.output_config?.format?.schema?.properties;
   if (props) {
-    if (props.ideas) return JSON.stringify(plan(user));
+    if (props.ideas) return stats.plan++, JSON.stringify(plan(user));
     if (props.suggest_highlight) return JSON.stringify(eventInfo(user));
     if (props.focal_x) return JSON.stringify(imageInfo(user));
     if (props.heading_font) return JSON.stringify(brandInfo(user));
-    if (props.instagram) return JSON.stringify(copy(user));
+    if (props.instagram) return stats.copy++, JSON.stringify(copy(user));
     if (props.is_post) return JSON.stringify(screenshot(body));
     if (props.issued_on) return JSON.stringify(listedEvents());
     if (props.sorted) return JSON.stringify(sortedEntries(user));
+    if (props.slides) return stats.design++, JSON.stringify(designSpecs(user));
     return "{}";
   }
-  if (user.includes('<visual index="N"')) return visuals(user);
   if (user.includes("Write a production brief")) return brief(user);
   if (/style guide|voice profile/.test(user)) return /Georgian|ქართ|[ა-ჰ]/.test(user) ? STYLE : VOICE;
   return chat(body, text);
@@ -1000,6 +990,7 @@ http
         res.writeHead(302, { Location: back.toString() });
         return res.end();
       }
+      if (url.pathname === "/stats") return json(res, 200, stats);
       if (url.pathname === "/control") {
         for (const key of Object.keys(control)) if (url.searchParams.has(key)) control[key] = url.searchParams.get(key) === "1";
         // Changes to the pretend calendars: feeddrop=Name, feedrename=Old|New, feedclosed=1, issue=2, feedreset=1.

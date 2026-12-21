@@ -88,6 +88,8 @@ export interface EventItem {
   audience: string | null;
   key_messages: string | null;
   highlight: boolean;
+  /** Promoted with paid reach. Only sponsored events get carousels. */
+  sponsored: boolean;
   priority: number;
   category: string | null;
   /** Where the event came from: added here, a Drive folder, a calendar, or a newsletter. */
@@ -308,6 +310,8 @@ export interface Visual {
   width: number;
   height: number;
   html: string | null;
+  /** The layout and words the visual is drawn from; present for visuals built from layouts. */
+  spec: Record<string, unknown> | null;
   image_url: string | null;
   export_url: string | null;
   note: string | null;

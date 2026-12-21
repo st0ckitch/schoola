@@ -72,6 +72,17 @@ A post's visual is always built on real photos. In the Post Generator, **Choose 
 
 **Picking from Google Drive** uses Google's own picker. Each person signs in with their own Google account the first time and sees their own Drive and shared drives; the platform is granted access only to the files they pick, downloads them once with that person's short-lived token, and does not keep the token. To switch it on, in the Google Cloud project of the sign-in client: enable the **Google Picker API**, create an **API key** restricted to the site's address and to the Picker API, and add the site's address to the client's **Authorised JavaScript origins**. Then paste the key under **Settings → Google Drive → Pick photos from Google Drive**. The sign-in client must be saved (it is the one used for the Google account connection); the Drive connection itself can be either kind.
 
+### How visuals are designed
+
+Visuals are drawn from layouts that follow the schools' own post patterns: brand colour behind the text, heavy capitals with the key phrase on a white or light bar running off the edge, dates and places on white chips, portraits in circles and the school's symbol as a faint watermark. There are nine: announcement (events, webinars, open days), speaker card, spotlight (#ACCEPTED and awards), photo story, feature, list, statement, greeting and closing. Claude chooses the layout for each slide and fills it in (the words, the photo and how it is cropped, the chips); the layout itself, the type and the colours are fixed, so every visual stays on brand. The colours, logo and watermark come from the school's brand kit in Settings.
+
+- **Every size from one design.** The same visual is drawn for the Instagram and Facebook feed (4:5), stories and reel covers (9:16), square (1:1) and link posts (1.91:1). Changing the size on a post redraws it at once, without a new design, and **All sizes, as a ZIP** downloads all four. Stories keep their text inside the band the app leaves free.
+- **Editing.** **Edit text** lets you retype any line on the visual; the layout is drawn again, so the text keeps fitting, and every size gets the change. A line break typed into a headline line splits it.
+- **Type.** Georgian is set in FiraGO capitals (its Mtavruli forms, through the OpenType `case` feature), as on the schools' posts; English uses Montserrat. Sizes are measured on the server from the same font files (`fontkit`), because the frame that shows a visual runs no scripts. The FiraGO files are the official ones (OFL), kept in `vendor/fonts/firago`.
+- **Built-in rules.** The cover works on its own in the feed and on the 3:4 profile grid; one idea per slide; a swipe cue on every carousel slide but the last; text only on solid colour (contrast at least 4.5:1); nothing smaller than 26 px; important content kept clear of the grid crop and of the stories interface. The format playbooks in the Post Generator carry the same rules and can be edited.
+
+**One event, one post.** The planner gives each event exactly one idea in one format (a reel, a static post or a carousel) and does not plan teasers, recaps or separate stories for it. Carousels are only for events switched to **Sponsored** on the event page (promoted with paid reach); other events get a reel or a static post.
+
 ### Events fetched from calendars and newsletters
 
 Events that already live somewhere else are fetched by the platform itself, per school, under **Settings → Calendars**. Each place is added once:

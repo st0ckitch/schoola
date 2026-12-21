@@ -1,7 +1,7 @@
 import Database from "better-sqlite3";
 import path from "node:path";
 import { DATA_DIR, ensureDirs } from "./paths";
-import { seedDefaults } from "./seed";
+import { seedDefaults, upgradeDefaults } from "./seed";
 import { now, parseJSON } from "./util";
 
 type DB = Database.Database;
@@ -402,6 +402,12 @@ const MIGRATIONS: string[] = [
   ALTER TABLE uploads_next RENAME TO uploads;
   ALTER TABLE schools ADD COLUMN drive_library_id TEXT;
   `,
+  // 6: visuals keep the layout they were drawn from, so they can be re-drawn in other sizes; events
+  // can be marked as sponsored (paid promotion), the only ones that get carousels.
+  `
+  ALTER TABLE visuals ADD COLUMN spec TEXT;
+  ALTER TABLE events ADD COLUMN sponsored INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
@@ -409,14 +415,14 @@ const SPEC: Record<string, { json?: string[]; bool?: string[] }> = {
   users: {},
   schools: { json: ["socials", "languages", "colors", "fonts", "hashtags"], bool: ["drive_folder_owned"] },
   assets: { json: ["meta"] },
-  events: { json: ["locked"], bool: ["highlight", "archived", "suggest_highlight"] },
+  events: { json: ["locked"], bool: ["highlight", "archived", "suggest_highlight", "sponsored"] },
   media: { json: ["analysis_meta"], bool: ["removed"] },
   instructions: { bool: ["enabled"] },
   playbooks: { bool: ["enabled"] },
   reference_posts: { json: ["metrics"], bool: ["pinned"] },
   ideas: { json: ["platforms", "media_ids"], bool: ["needs_production"] },
   posts: { json: ["platforms", "media_ids", "copy", "models"] },
-  visuals: {},
+  visuals: { json: ["spec"] },
   briefs: { json: ["specs", "media_ids", "models"] },
   activity: { json: ["meta"] },
   jobs: { json: ["result"] },
@@ -455,6 +461,7 @@ export function db(): DB {
     d.pragma("busy_timeout = 5000");
     migrate(d);
     seedDefaults(d);
+    upgradeDefaults(d);
     recoverInterrupted(d);
     g.__scholaDb = d;
   }

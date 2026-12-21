@@ -4,7 +4,9 @@ import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, defaultCanvas } from "@/lib/
 import { logActivity } from "./activity";
 import { claudeConfigured } from "./ai/anthropic";
 import { writeBrief } from "./ai/brief";
-import { copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
+import { contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
+import { renderSlides } from "./design/render";
+import { type SlideSpec, normalizeSpec } from "./design/spec";
 import { geminiConfigured } from "./ai/gemini";
 import { analyzeImage, analyzeVideo, extractBrand, learnVoice, readPostScreenshot } from "./ai/understand";
 import { all, find, get, insert, list, remove, run, update } from "./db";
@@ -113,8 +115,8 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
         mediaIds: post.media_ids,
         canvas: canvasId,
       };
-      const htmlNow = existing.filter((visual) => visual.kind === "html" && visual.html).map((visual) => ({ html: visual.html! }));
-      const revising = htmlNow.length === existing.length && existing.length > 0 && (!!options.feedback?.trim() || options.slide != null || !!options.canvas);
+      const specs = existing.map((visual) => (visual.kind === "html" && visual.spec ? normalizeSpec(visual.spec as Partial<SlideSpec>) : null));
+      const drawn = specs.length > 0 && specs.every((spec): spec is SlideSpec => !!spec);
 
       if (settings.models.visualEngine === "gemini") {
         const total = options.slide != null ? 1 : post.media_type === "carousel" ? Math.max(1, copy.slides?.length ?? 1) : 1;
@@ -125,29 +127,35 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
           const image = await renderImageVisual({ ...request, direction: [post.direction, options.feedback].filter(Boolean).join("\n") || null }, slide, slide > 0 ? reference : null);
           if (slide === 0) reference = image.data;
           const stored = await storeBuffer(image.data, "visuals", `visual.${image.mime.split("/")[1] ?? "png"}`, image.mime);
-          upsertVisual(postId, slide, { kind: "image", width: canvas.width, height: canvas.height, html: null, path: stored.path, note: null });
+          upsertVisual(postId, slide, { kind: "image", width: canvas.width, height: canvas.height, html: null, spec: null, path: stored.path, note: null });
           models.visual = image.model;
         }
         if (options.slide == null) trimVisuals(postId, total);
       } else {
-        stage("Designing the visual with Claude", 0.5);
-        let produced = 0;
-        const designed = await designVisuals(
-          {
-            ...request,
-            current: revising ? htmlNow : undefined,
-            feedback: options.feedback,
-            only: options.slide ?? null,
-          },
-          (visual) => {
-            const idx = options.slide ?? visual.index;
-            upsertVisual(postId, idx, { kind: "html", width: canvas.width, height: canvas.height, html: visual.html, path: null, note: visual.note });
-            produced++;
-            if (options.slide == null) stage(`Designing the visual with Claude (${produced} ready)`, Math.min(0.95, 0.5 + produced * 0.06));
-          },
-        );
-        if (options.slide == null) trimVisuals(postId, designed.visuals.length);
-        models.visual = designed.model;
+        const georgian = contentLanguage(post.language, school).primary === "Georgian";
+        const draw = (slides: SlideSpec[]) => renderSlides(slides, { school, georgian, width: canvas.width, height: canvas.height, seed: postId });
+        if (drawn && options.canvas && !options.feedback?.trim() && options.slide == null) {
+          // Another size of the same design needs no new design: the layouts are drawn again.
+          stage("Drawing the visual in the new size", 0.7);
+          const html = await draw(specs as SlideSpec[]);
+          html.forEach((markup, idx) => upsertVisual(postId, idx, { kind: "html", width: canvas.width, height: canvas.height, html: markup, spec: specs[idx], path: null, note: existing[idx]?.note ?? null }));
+        } else {
+          stage("Designing the visual with Claude", 0.5);
+          const revising = drawn && (!!options.feedback?.trim() || options.slide != null);
+          const designed = await designVisuals({ ...request, current: revising ? (specs as SlideSpec[]) : undefined, feedback: options.feedback, only: options.slide ?? null });
+          stage("Drawing the layouts", 0.9);
+          if (options.slide != null && drawn) {
+            const next = (specs as SlideSpec[]).slice();
+            next[options.slide] = designed.specs[0];
+            const html = await draw(next);
+            upsertVisual(postId, options.slide, { kind: "html", width: canvas.width, height: canvas.height, html: html[options.slide], spec: next[options.slide], path: null, note: next[options.slide].note || null });
+          } else {
+            const html = await draw(designed.specs);
+            html.forEach((markup, idx) => upsertVisual(postId, idx, { kind: "html", width: canvas.width, height: canvas.height, html: markup, spec: designed.specs[idx], path: null, note: designed.specs[idx].note || null }));
+            trimVisuals(postId, designed.specs.length);
+          }
+          models.visual = designed.model;
+        }
       }
     }
 
@@ -266,8 +274,18 @@ export function startPlan(request: PlanRequest, actor: Actor) {
       addDays(request.from, -7),
       addDays(request.to, 7),
     );
+    // Events that already have an idea or a post get no other: one event, one post.
+    const covered = events.length
+      ? all<{ id: string }>(
+          `SELECT DISTINCT event_id AS id FROM ideas WHERE status != 'dismissed' AND event_id IN (${events.map(() => "?").join(",")})
+           UNION SELECT DISTINCT event_id AS id FROM posts WHERE event_id IN (${events.map(() => "?").join(",")})`,
+          ...events.map((event) => event.id),
+          ...events.map((event) => event.id),
+        ).map((row) => row.id)
+      : [];
     job.stage("Claude is building the plan", 0.35);
     const plan = await planIdeas({
+      covered,
       school,
       from: request.from,
       to: request.to,

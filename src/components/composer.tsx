@@ -137,9 +137,14 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
             </Select>
           </Field>
         </div>
-        <Field label="Media type">
+        <Field label="Media type" hint="One event, one post: the same visual comes in every size the networks need">
           <FormatChoice value={form.media_type} onChange={(media_type) => setForm({ ...form, media_type })} />
         </Field>
+        {form.media_type === "carousel" && !event?.sponsored ? (
+          <p className="-mt-2 text-[12.5px] leading-snug text-muted">
+            Carousels are for sponsored posts. {event ? `“${event.title}” is not marked as sponsored; ` : "This post is not tied to a sponsored event; "}a reel or a static post usually fits better.
+          </p>
+        ) : null}
         <div className="grid gap-4 sm:grid-cols-2">
           <Field label="Generate">
             <Segmented

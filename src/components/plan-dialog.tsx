@@ -88,7 +88,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
       open={open}
       onOpenChange={(value) => !value && onClose()}
       title="Plan posts with the brain"
-      description="Claude reads the events, the media on file and your house rules, then schedules post ideas. Highlighted events get a teaser, day-of coverage and a video-led recap; the rest get one light post."
+      description="Claude reads the events, the media on file and your house rules, then schedules one post per event: a reel, a static post or, for sponsored events, a carousel. Each visual comes in every size the networks need."
       size="lg"
       footer={
         <>

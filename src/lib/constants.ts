@@ -46,10 +46,10 @@ export const PHASE_LABEL: Record<Phase, string> = {
 
 /** Canvas presets for generated visuals. */
 export const CANVASES = {
-  portrait: { id: "portrait", label: "Portrait 4:5", width: 1080, height: 1350, ratio: "4:5" },
-  square: { id: "square", label: "Square 1:1", width: 1080, height: 1080, ratio: "1:1" },
-  vertical: { id: "vertical", label: "Vertical 9:16", width: 1080, height: 1920, ratio: "9:16" },
-  landscape: { id: "landscape", label: "Landscape 1.91:1", width: 1200, height: 628, ratio: "16:9" },
+  portrait: { id: "portrait", label: "Feed 4:5", width: 1080, height: 1350, ratio: "4:5", use: "Instagram and Facebook feed" },
+  vertical: { id: "vertical", label: "Story / Reel 9:16", width: 1080, height: 1920, ratio: "9:16", use: "Stories and reel covers" },
+  square: { id: "square", label: "Square 1:1", width: 1080, height: 1080, ratio: "1:1", use: "LinkedIn and Facebook" },
+  landscape: { id: "landscape", label: "Wide 1.91:1", width: 1200, height: 628, ratio: "16:9", use: "Link posts and LinkedIn" },
 } as const;
 
 export type CanvasId = keyof typeof CANVASES;
