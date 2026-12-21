@@ -31,6 +31,8 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
   const [perWeek, setPerWeek] = React.useState(boot.settings.planner.postsPerWeek);
   const [note, setNote] = React.useState("");
   const [language, setLanguage] = React.useState("");
+  // The marketer decides the format; nothing is chosen for them.
+  const [format, setFormat] = React.useState<"" | "video" | "static" | "carousel">("");
   const [busy, setBusy] = React.useState(false);
   const { data: target } = useSWR<{ event: EventItem }>(open && eventId ? `events/${eventId}` : null);
 
@@ -44,6 +46,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
     setPicked([]);
     setNote("");
     setLanguage("");
+    setFormat("");
     setPerWeek(boot.settings.planner.postsPerWeek);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open]);
@@ -69,7 +72,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
 
   const submit = async () => {
     setBusy(true);
-    const job = await attempt(() => api<Job>("ideas/plan", { body: { school_id: schoolId, from, to, event_ids: scope === "pick" ? picked : [], note, per_week: perWeek, language: language || defaultLanguage(school) } }));
+    const job = await attempt(() => api<Job>("ideas/plan", { body: { school_id: schoolId, from, to, event_ids: scope === "pick" ? picked : [], note, per_week: perWeek, language: language || defaultLanguage(school), format } }));
     setBusy(false);
     if (!job) return;
     onClose();
@@ -88,14 +91,14 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
       open={open}
       onOpenChange={(value) => !value && onClose()}
       title="Plan posts with the brain"
-      description="Claude reads the events, the media on file and your house rules, then schedules one post per event: a reel, a static post or, for sponsored events, a carousel. Each visual comes in every size the networks need."
+      description="Choose the format, and Claude plans one post per event in it: the angle, the day and the photos to use. Each visual comes in every size the networks need."
       size="lg"
       footer={
         <>
           <Button variant="ghost" onClick={onClose}>
             Cancel
           </Button>
-          <Button variant="accent" icon={<Sparkles />} loading={busy} disabled={!schoolId || !boot.providers.claude.set || (scope === "pick" && !picked.length) || to < from} onClick={submit}>
+          <Button variant="accent" icon={<Sparkles />} loading={busy} disabled={!schoolId || !format || !boot.providers.claude.set || (scope === "pick" && !picked.length) || to < from} onClick={submit}>
             Plan posts
           </Button>
         </>
@@ -107,7 +110,7 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
           <Field label="School">
             <Segmented className="w-full" value={schoolId} onChange={(value) => { setSchoolId(value); setPicked([]); }} options={boot.schools.map((item) => ({ value: item.id, label: item.short_name }))} />
           </Field>
-          <Field label="Posts per week" hint="feed posts, stories excluded">
+          <Field label="Posts per week">
             <div className="flex h-10 items-center gap-2">
               {[3, 4, 5, 6, 7].map((count) => (
                 <button key={count} type="button" onClick={() => setPerWeek(count)} className={cn("size-10 rounded-full border text-[13.5px] font-medium tabular-nums transition-colors", perWeek === count ? "border-ink bg-ink text-white" : "border-line text-muted hover:border-line-strong hover:text-ink")}>
@@ -117,6 +120,18 @@ export function PlanDialog({ open, onClose, onPlanned, eventId }: Props) {
             </div>
           </Field>
         </div>
+        <Field label="Format" hint={format ? "every idea in this plan is made in this format" : "choose one: the brain does not pick it for you"}>
+          <Segmented
+            className="w-full"
+            value={format}
+            onChange={setFormat}
+            options={[
+              { value: "video", label: "Reel" },
+              { value: "static", label: "Static post" },
+              { value: "carousel", label: "Carousel" },
+            ]}
+          />
+        </Field>
         <Field label="Period">
           <div className="flex flex-wrap items-center gap-3">
             <Segmented

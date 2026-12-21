@@ -219,7 +219,7 @@ export function ModelsSettings() {
             {models.visualEngine === "claude" ? effortSelect("visual") : null}
           </div>
         </Row>
-        <Row task="Post ideas and scheduling" detail="Reads the events and builds the posting plan, video first." engine={claudeTag}>
+        <Row task="Post ideas and scheduling" detail="Reads the events and builds the posting plan in the format you choose." engine={claudeTag}>
           <div className="flex gap-2">
             <div className="min-w-0 flex-1">
               <ModelSelect value={models.planner} options={claude} onChange={setModel("planner")} disabled={!isAdmin} />

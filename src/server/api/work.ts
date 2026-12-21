@@ -112,8 +112,9 @@ route("POST", "ideas/plan", async (ctx) => {
   const to = isISODate(body.to) ? body.to : addDays(from, 27);
   if (to < from) throw badRequest("The end of the range is before its start");
   if (addDays(from, 92) < to) throw badRequest("Plan at most three months at a time");
+  const format = oneOf(body.format, ["video", "static", "carousel"] as const, "Format");
   return startPlan(
-    { school_id: body.school_id, from, to, event_ids: idList(body.event_ids), note: typeof body.note === "string" ? body.note.slice(0, 2000) : null, per_week: Number(body.per_week) || null, language: languageOrNull(body.language) },
+    { school_id: body.school_id, from, to, event_ids: idList(body.event_ids), note: typeof body.note === "string" ? body.note.slice(0, 2000) : null, per_week: Number(body.per_week) || null, language: languageOrNull(body.language), format },
     ctx.user,
   );
 });

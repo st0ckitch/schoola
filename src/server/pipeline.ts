@@ -4,7 +4,7 @@ import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, defaultCanvas } from "@/lib/
 import { logActivity } from "./activity";
 import { claudeConfigured } from "./ai/anthropic";
 import { writeBrief } from "./ai/brief";
-import { contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
+import { type PlanFormat, contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
 import { renderSlides } from "./design/render";
 import { type SlideSpec, normalizeSpec } from "./design/spec";
 import { geminiConfigured } from "./ai/gemini";
@@ -246,6 +246,8 @@ export interface PlanRequest {
   note?: string | null;
   per_week?: number | null;
   language?: string | null;
+  /** Reel, static post or carousel: the marketer's choice for every idea in the plan. */
+  format: PlanFormat;
 }
 
 export function startPlan(request: PlanRequest, actor: Actor) {
@@ -295,6 +297,7 @@ export function startPlan(request: PlanRequest, actor: Actor) {
       perWeek: request.per_week ?? settings.planner.postsPerWeek,
       platforms: settings.planner.defaultPlatforms,
       language: request.language,
+      format: request.format,
     });
     job.stage("Scheduling", 0.9);
     const batch = uid("batch");

@@ -301,7 +301,7 @@ export function EventSheet({ eventId, onClose }: { eventId: string | null; onClo
                   <div>
                     <div className="text-[14px] font-medium">Sponsored</div>
                     <p className="mt-0.5 text-[12.5px] leading-snug text-muted">
-                      {event.sponsored ? "Its post is promoted with paid reach, so it can be a carousel." : "Off: a reel or a static post. Carousels are only for sponsored events."}
+                      {event.sponsored ? "Its post is promoted with paid reach." : "Off: its post is not promoted."}
                     </p>
                   </div>
                 </div>

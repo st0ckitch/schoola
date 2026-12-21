@@ -150,9 +150,6 @@ CAPTION
     title: "Carousel playbook",
     content: `Goal: reward every swipe. Each slide earns the next one.
 
-WHEN
-- Only for sponsored posts (promoted with paid reach). An event that is not sponsored gets a reel or a static post instead.
-
 STRUCTURE
 - Slide 1, the cover, is the hook. It is the only slide seen in the feed before a swipe and on the profile grid, so it must work alone: the promise or the news in six to eight words over the best photo.
 - Slides 2 to N-1: one idea per slide, a photo and a short line. Never a paragraph.
@@ -281,6 +278,11 @@ COPY
  * team has edited is left exactly as it is.
  */
 export function upgradeDefaults(d: DB) {
+  upgradeDefaultsV2(d);
+  upgradeDefaultsV3(d);
+}
+
+function upgradeDefaultsV2(d: DB) {
   const done = d.prepare("SELECT value FROM settings WHERE key = 'playbooks_v2'").get() as { value: string } | undefined;
   if (done) return;
   const t = now();
@@ -290,6 +292,22 @@ export function upgradeDefaults(d: DB) {
       if (previous) d.prepare("UPDATE playbooks SET content = ?, updated_at = ? WHERE media_type = ? AND scope = 'all' AND content = ?").run(playbook.content, t, playbook.media_type, previous);
     }
     d.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('playbooks_v2', '1', ?)").run(t);
+  })();
+}
+
+/** The format is the marketer's choice, so the carousel playbook no longer limits when to use one. */
+const CAROUSEL_WHEN = `WHEN
+- Only for sponsored posts (promoted with paid reach). An event that is not sponsored gets a reel or a static post instead.
+
+`;
+
+function upgradeDefaultsV3(d: DB) {
+  const done = d.prepare("SELECT value FROM settings WHERE key = 'playbooks_v3'").get() as { value: string } | undefined;
+  if (done) return;
+  const t = now();
+  d.transaction(() => {
+    d.prepare("UPDATE playbooks SET content = replace(content, ?, ''), updated_at = ? WHERE media_type = 'carousel' AND instr(content, ?) > 0").run(CAROUSEL_WHEN, t, CAROUSEL_WHEN);
+    d.prepare("INSERT INTO settings (key, value, updated_at) VALUES ('playbooks_v3', '1', ?)").run(t);
   })();
 }
 

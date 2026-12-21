@@ -200,7 +200,7 @@ function PlannerPage() {
     <>
       <PageHeader
         title="Post Ideas"
-        subtitle="The posting plan. The brain schedules ideas around your events and chooses the format, with video first. Drag an idea to another day to move it."
+        subtitle="The posting plan. You choose the format, and the brain schedules one idea per event in it. Drag an idea to another day to move it."
         actions={
           <>
             <Button icon={<Plus />} onClick={() => setAdding(today)}>

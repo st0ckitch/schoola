@@ -59,7 +59,6 @@ export function copyEngine(): "gemini" | "claude" {
 }
 
 const platformEnum = z.enum(["instagram", "facebook", "linkedin"]);
-const formatEnum = z.enum(["video", "carousel", "static", "story"]);
 
 // ---- Posting plan -----------------------------------------------------------
 
@@ -69,7 +68,6 @@ const Plan = z.object({
     z.object({
       event_id: z.string().nullable().describe("Id of the event this post is about, exactly as given in square brackets, or null for a post not tied to an event"),
       title: z.string().describe("Working title, at most 9 words"),
-      format: formatEnum,
       phase: z.enum(["teaser", "live", "recap", "evergreen"]),
       platforms: z.array(platformEnum),
       date: z.string().describe("YYYY-MM-DD"),
@@ -79,11 +77,18 @@ const Plan = z.object({
       caption_angle: z.string().describe("The angle the caption should take, one sentence"),
       media_ids: z.array(z.string()).describe("Ids of photos or videos on file that this post should use; empty when nothing suitable exists yet"),
       needs_production: z.boolean().describe("True when video has to be filmed or edited by the production team"),
-      rationale: z.string().describe("One sentence: why this format on this day"),
+      rationale: z.string().describe("One sentence: why this angle on this day"),
     }),
   ),
 });
-export type PlannedIdea = z.infer<typeof Plan>["ideas"][number];
+/** The format is the marketer's choice for the whole plan, never the model's. */
+export type PlannedIdea = z.infer<typeof Plan>["ideas"][number] & { format: PlanFormat };
+export type PlanFormat = "video" | "static" | "carousel";
+const FORMAT_BRIEF: Record<PlanFormat, string> = {
+  video: "a reel (short vertical video). Plan what to film or cut; set needs_production when the footage still has to be filmed or edited",
+  static: "a static post (one designed image built on the event's own photos)",
+  carousel: "a carousel (a set of slides built on the event's own photos)",
+};
 
 export async function planIdeas(input: {
   school: School;
@@ -95,6 +100,8 @@ export async function planIdeas(input: {
   perWeek: number;
   platforms: Platform[];
   language?: string | null;
+  /** The format the marketer chose: every idea in the plan has it. */
+  format: PlanFormat;
   /** Events that already have an idea or a post, so they get no other. */
   covered?: string[];
 }): Promise<{ summary: string; ideas: PlannedIdea[] }> {
@@ -123,11 +130,10 @@ export async function planIdeas(input: {
         content: `Plan the social media posts for ${input.school.name} from ${input.from} (${weekdayName(input.from)}) to ${input.to} (${weekdayName(input.to)}). Today is ${today} (${weekdayName(today)}), timezone ${settings.timezone}.
 
 How to decide:
-- One topic, one post. Each event gets exactly one idea in one format: a reel, a static post or a carousel. The school posts (and promotes) each piece of content once, so never plan a teaser, a day-of post and a recap for the same event, never two formats for one event, and never a separate story: the story, square and wide versions are made from the same visual. Leave out events that already have an idea or a post (see ALREADY SCHEDULED).
-- Carousels are only for events marked SPONSORED (promoted with paid reach). Every other event gets a reel or a static post.
-- Choosing the format: a reel when footage is on file or can realistically be filmed at the event (set needs_production when it still has to be filmed or edited); for a sponsored event, a carousel when there are several strong photos or the story has steps; otherwise a static post (announcements, results, greetings, one strong photo).
+- The format is chosen by the marketer: every idea in this plan is ${FORMAT_BRIEF[input.format]}. Do not suggest or weigh other formats; shape each idea for this one.
+- One topic, one post. Each event gets exactly one idea. The school posts (and promotes) each piece of content once, so never plan a teaser, a day-of post and a recap for the same event: the story, square and wide versions are made from the same visual. Leave out events that already have an idea or a post (see ALREADY SCHEDULED).
 - Choosing the moment: for something people should attend or sign up for, post early enough to act, usually three to ten days before; for results, celebrations and recaps, on the day or within 48 hours after. Events marked HIGHLIGHT come first; events without the mark get a post only when there is something worth saying.
-- Every post is built on real pictures of the school. Work from the media actually on file and reference it by id in media_ids; set event_id to the event those pictures come from, also for evergreen ideas. Do not propose a post for which no photos or videos are on file, unless it is a video that still has to be filmed (then set needs_production). Never plan a recap built on footage that does not exist yet without setting needs_production.
+- Every post is built on real pictures of the school. Work from the media actually on file and reference it by id in media_ids; set event_id to the event those pictures come from, also for evergreen ideas. An event with nothing on file yet can still be planned: leave media_ids empty, and the team adds photos (or films the reel) before the post is made.
 - At most ${input.perWeek} posts in any calendar week, counting what is already scheduled. Never two posts on the same day.
 - Only schedule within the range, and never before today. Use the posting times in the house rules; where they say nothing, use weekdays around 12:30 or 19:00.
 - Default platforms: ${input.platforms.map((p) => PLATFORM_LABEL[p]).join(", ")}. Drop LinkedIn for purely informal content and stories.
@@ -153,13 +159,10 @@ ${existing || "(nothing yet)"}`,
     // One event, one post: a second idea for an event, or one for an event already covered, is dropped.
     if (event && covered.has(event.id)) continue;
     if (event) covered.add(event.id);
-    let format = raw.format;
-    // Carousels are for sponsored events only; a story of an event is a size of its one visual.
-    if (format === "carousel" && !event?.sponsored) format = "static";
-    if (format === "story" && event) format = "static";
     ideas.push({
       ...raw,
-      format,
+      format: input.format,
+      needs_production: input.format === "video" ? raw.needs_production : false,
       event_id: event ? event.id : null,
       time: /^\d{2}:\d{2}$/.test(raw.time) ? raw.time : "12:30",
       platforms: raw.platforms.length ? raw.platforms : input.platforms,
@@ -453,7 +456,7 @@ ${theme.badges.length ? `\nPARTNER AND PROGRAMME LOGOS (for badge)\n${theme.badg
 ${DESIGN_RULES}
 ${
   request.mediaType === "carousel" && request.only == null
-    ? `- This is a carousel of ${count} slides, used for sponsored posts. Slide 1 is the cover and must work on its own in the feed and on the profile grid: announcement, photo, spotlight or feature. Slides 2 to ${count - 1} make one point each (feature, speaker, list, statement or photo), each leaving people wanting the next. Slide ${count} is closing, with the call to action. Keep the same voice and rhythm across slides.`
+    ? `- This is a carousel of ${count} slides. Slide 1 is the cover and must work on its own in the feed and on the profile grid: announcement, photo, spotlight or feature. Slides 2 to ${count - 1} make one point each (feature, speaker, list, statement or photo), each leaving people wanting the next. Slide ${count} is closing, with the call to action. Keep the same voice and rhythm across slides.`
     : request.mediaType === "video"
       ? "- This is a reel cover: one slide, usually photo or announcement, with the cover title as the headline. It shows cropped to 3:4 on the profile grid, so keep it bold and simple."
       : "- One slide."
