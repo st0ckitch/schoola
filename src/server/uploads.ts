@@ -18,7 +18,8 @@ export const MAX_UPLOAD_BYTES = 4 * 1024 * 1024 * 1024;
 
 interface UploadRow {
   id: string;
-  event_id: string;
+  /** Null for a photo added to the school's photo library rather than to an event. */
+  event_id: string | null;
   school_id: string;
   name: string;
   mime: string;
@@ -29,7 +30,7 @@ interface UploadRow {
   created_at: string;
 }
 
-export function beginUpload(input: { event_id: string; school_id: string; name: unknown; size: unknown; mime: unknown; user_id: string }) {
+export function beginUpload(input: { event_id: string | null; school_id: string; name: unknown; size: unknown; mime: unknown; user_id: string }) {
   const name = typeof input.name === "string" ? path.basename(input.name.trim()).slice(0, 240) : "";
   const size = Number(input.size);
   if (!name) throw badRequest("The file needs a name");
@@ -111,12 +112,19 @@ function probeVideo(file: string): Promise<{ width: number | null; height: numbe
 /** Moves a fully received file into the media library and returns the new media id. */
 export async function finishUpload(upload: UploadRow): Promise<string> {
   if (upload.received !== upload.size) throw new HttpError(409, `Only ${upload.received} of ${upload.size} bytes have arrived`, "incomplete");
-  const ext = path.extname(upload.name).toLowerCase();
-  const rel = path.join(/*turbopackIgnore: true*/ "media", upload.school_id, `${uid("f")}${ext}`);
+  const id = await storeMediaFile({ tmpPath: upload.tmp_path, name: upload.name, mime: upload.mime, size: upload.size, school_id: upload.school_id, event_id: upload.event_id });
+  remove("uploads", upload.id);
+  return id;
+}
+
+/** Files a photo or video that has fully arrived in a temporary file, and returns its media id. */
+export async function storeMediaFile(input: { tmpPath: string; name: string; mime: string; size: number; school_id: string; event_id: string | null }): Promise<string> {
+  const ext = path.extname(input.name).toLowerCase();
+  const rel = path.join(/*turbopackIgnore: true*/ "media", input.school_id, `${uid("f")}${ext}`);
   const abs = path.join(/*turbopackIgnore: true*/ UPLOAD_DIR, rel);
   await fs.promises.mkdir(path.dirname(abs), { recursive: true });
-  await fs.promises.rename(upload.tmp_path, abs);
-  const video = upload.mime.startsWith("video/");
+  await fs.promises.rename(input.tmpPath, abs);
+  const video = input.mime.startsWith("video/");
   let width: number | null = null;
   let height: number | null = null;
   let duration: number | null = null;
@@ -133,8 +141,7 @@ export async function finishUpload(upload: UploadRow): Promise<string> {
     }
   }
   const id = uid("med");
-  insert("media", { id, event_id: upload.event_id, school_id: upload.school_id, source: "upload", path: rel, name: upload.name, mime: upload.mime, kind: video ? "video" : "image", size: upload.size, width, height, duration_ms: duration, created_at: now() });
-  remove("uploads", upload.id);
+  insert("media", { id, event_id: input.event_id, school_id: input.school_id, source: "upload", path: rel, name: input.name, mime: input.mime, kind: video ? "video" : "image", size: input.size, width, height, duration_ms: duration, created_at: now() });
   return id;
 }
 

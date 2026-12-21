@@ -137,6 +137,54 @@ async function copyEventOnce(eventId: string): Promise<void> {
   update("events", event.id, failed ? { drive_state: "error", drive_error: `Some files were not copied: ${failed}` } : { drive_state: "synced", drive_error: null, drive_synced_at: now() });
 }
 
+// Photos uploaded for a school without an event go to its "Photo library" folder.
+const LIBRARY = "library:";
+
+async function copyLibrary(schoolId: string, secondTry = false): Promise<void> {
+  const school = find<School & { drive_library_id: string | null }>("schools", schoolId);
+  if (!school) return;
+  const waiting = all<MediaRow>("SELECT id, name, mime, kind, path, drive_file_id FROM media WHERE school_id = ? AND event_id IS NULL AND source = 'upload' AND drive_file_id IS NULL AND removed = 0 AND path IS NOT NULL ORDER BY created_at", schoolId);
+  if (!waiting.length) return;
+  try {
+    const root = await rootFolder(school);
+    let library = school.drive_library_id;
+    if (!library) {
+      library = (await drive.ensureFolder(root, "Photo library")).id;
+      update("schools", school.id, { drive_library_id: library });
+    }
+    const buckets: Record<string, string> = {};
+    for (const item of waiting) {
+      try {
+        const bucket = item.kind === "video" ? "Videos" : "Photos";
+        buckets[bucket] ??= (await drive.ensureFolder(library, bucket)).id;
+        const file = await drive.uploadFile(buckets[bucket], item.name, item.mime, uploadPath(item.path!));
+        update("media", item.id, { drive_file_id: file.id, drive_url: file.webViewLink ?? null, drive_state: "synced", drive_error: null });
+      } catch (error) {
+        update("media", item.id, { drive_state: "error", drive_error: describeError(error) });
+        if (error instanceof drive.DriveError && error.reason) throw error;
+      }
+    }
+  } catch (error) {
+    // The folder was deleted in Drive, or made under another connection: make a new one.
+    if (!secondTry && school.drive_library_id && error instanceof drive.DriveError && error.reason === "missing") {
+      update("schools", school.id, { drive_library_id: null });
+      return copyLibrary(schoolId, true);
+    }
+    throw error;
+  }
+}
+
+/** Asks for a school's photo library to be brought up to date in Drive. */
+export function queueLibraryCopy(schoolId: string) {
+  if (!mirrorStatus().on) return;
+  const waiting = all<{ id: string }>("SELECT id FROM media WHERE school_id = ? AND event_id IS NULL AND source = 'upload' AND drive_file_id IS NULL AND removed = 0", schoolId);
+  if (!waiting.length) return;
+  for (const item of waiting) update("media", item.id, { drive_state: "pending", drive_error: null });
+  const key = `${LIBRARY}${schoolId}`;
+  if (!state.queue.includes(key)) state.queue.push(key);
+  void drain();
+}
+
 // One event at a time, in the order they were asked for; asking twice while it waits is harmless.
 const g = globalThis as unknown as { __scholaMirror?: { queue: string[]; busy: boolean; calendar?: Set<string> } };
 const state = (g.__scholaMirror ??= { queue: [], busy: false });
@@ -149,6 +197,19 @@ async function drain() {
   try {
     while (state.queue.length) {
       const eventId = state.queue.shift()!;
+      if (eventId.startsWith(LIBRARY)) {
+        const schoolId = eventId.slice(LIBRARY.length);
+        if (mirrorStatus().on) {
+          try {
+            await copyLibrary(schoolId);
+          } catch (error) {
+            const message = describeError(error);
+            console.warn(`[drive copy] photo library of ${schoolId}: ${message}`);
+            for (const item of all<{ id: string }>("SELECT id FROM media WHERE school_id = ? AND event_id IS NULL AND drive_state = 'pending'", schoolId)) update("media", item.id, { drive_state: "error", drive_error: message });
+          }
+        }
+        continue;
+      }
       const calendarToo = calendarQueue.delete(eventId);
       if (mirrorStatus().on) {
         try {
@@ -235,7 +296,15 @@ export function queueMissingCopies(): number {
        AND (e.calendar_event_id IS NULL OR e.calendar_state IN ('pending', 'error')) ORDER BY e.created_at LIMIT 500`,
   )) ids.add(event.id);
   for (const id of ids) queueCopy(id);
-  return ids.size;
+  // Photo libraries with files that never reached Drive.
+  let libraries = 0;
+  if (mirrorStatus().on) {
+    for (const school of all<{ school_id: string }>("SELECT DISTINCT school_id FROM media WHERE event_id IS NULL AND source = 'upload' AND drive_file_id IS NULL AND removed = 0")) {
+      queueLibraryCopy(school.school_id);
+      libraries++;
+    }
+  }
+  return ids.size + libraries;
 }
 
 /** Moves a file's Drive copy to the bin. Returns false when Drive would not do it. */

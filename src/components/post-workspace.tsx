@@ -1,17 +1,18 @@
 "use client";
 
-import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, LoaderCircle, PenLine, RefreshCw, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, PenLine, RefreshCw, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
 import useSWR from "swr";
-import type { Platform, Post, PostCopy, Visual } from "@/lib/types";
+import type { EventItem, MediaItem, Platform, Post, PostCopy, Visual } from "@/lib/types";
 import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, PLATFORMS, PLATFORM_LABEL } from "@/lib/constants";
 import { api, attempt, copyText, downloadBlob, slugify } from "@/lib/client";
 import { cn } from "@/lib/cn";
-import { shortDate, timeAgo } from "@/lib/format";
+import { plural, shortDate, timeAgo } from "@/lib/format";
 import { FormatPill, PlatformIcon, SchoolTag, StatusPill } from "./brand";
 import { useVisualFonts } from "./composer";
+import { PhotoChooser } from "./photo-chooser";
 import { useApp, useRefresh } from "./providers";
 import { Button, Confirm, Field, Input, Menu, MenuItem, MenuSeparator, Notice, Pill, Select, Textarea, Tooltip } from "./ui";
 import { VisualFrame, type VisualFrameHandle } from "./visual-frame";
@@ -85,6 +86,9 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   const [editing, setEditing] = React.useState(false);
   const [exporting, setExporting] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
+  const [choosing, setChoosing] = React.useState(false);
+  // The event's own photos, to know whether a visual can be designed without choosing any.
+  const { data: eventData } = useSWR<{ event: EventItem; media: MediaItem[] }>(post?.event_id ? `events/${post.event_id}` : null);
   const shown = post?.visuals?.[Math.min(selected, Math.max(0, (post?.visuals?.length ?? 1) - 1))];
   const [stage, fitWidth] = useFit(shown ? shown.width / shown.height : 0.8);
   const mainFrame = React.useRef<VisualFrameHandle>(null);
@@ -225,6 +229,17 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     }
   };
 
+  // Photos the brain can design with: the ones chosen for the post, or the event's own.
+  const chosen = post.media_ids ?? [];
+  const hasPhotos = chosen.length > 0 || !post.event_id || (eventData ? eventData.media.length > 0 : true);
+  const noPhotosError = !!post.error && /no photos or videos yet/i.test(post.error);
+  const designWith = async (ids: string[]) => {
+    const saved = await attempt(() => api<Post>(`posts/${post.id}`, { method: "PATCH", body: { media_ids: ids } }));
+    if (!saved) return;
+    setChoosing(false);
+    await run({ target: "visual", ...(post.mode === "copy" ? { mode: "full" } : {}) });
+  };
+
   const fullCaption = platformCopy ? `${platformCopy.caption}${platformCopy.hashtags.length ? `\n\n${platformCopy.hashtags.join(" ")}` : ""}` : "";
   const copyModel = post.models?.copy;
   const visualModel = post.models?.visual;
@@ -298,7 +313,21 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
       </div>
 
       {post.error && !generating ? (
-        <Notice tone="rose" className="mb-4" action={<Button size="sm" onClick={() => run({ target: Object.keys(post.copy?.platforms ?? {}).length ? "visual" : "all" })}>Try again</Button>}>
+        <Notice
+          tone="rose"
+          className="mb-4"
+          action={
+            noPhotosError ? (
+              <Button size="sm" icon={<Images />} onClick={() => setChoosing(true)}>
+                Choose photos
+              </Button>
+            ) : (
+              <Button size="sm" onClick={() => run({ target: Object.keys(post.copy?.platforms ?? {}).length ? "visual" : "all" })}>
+                Try again
+              </Button>
+            )
+          }
+        >
           {post.error}
         </Notice>
       ) : null}
@@ -313,9 +342,16 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
               <ImagePlus className="mb-3 size-6 text-faint" />
               <div className="text-[15px] font-medium">Copy only</div>
               <p className="mt-1 max-w-xs text-[13px] leading-relaxed text-muted">This post has captions and no visual. The brain can design one from the same brief.</p>
-              <Button className="mt-5" variant="accent" icon={<Sparkles />} disabled={generating} onClick={() => run({ target: "visual", mode: "full" })}>
-                Design a visual
-              </Button>
+              <div className="mt-5 flex flex-wrap justify-center gap-2">
+                {hasPhotos ? (
+                  <Button variant="accent" icon={<Sparkles />} disabled={generating} onClick={() => run({ target: "visual", mode: "full" })}>
+                    Design a visual
+                  </Button>
+                ) : null}
+                <Button variant={hasPhotos ? "outline" : "accent"} icon={<Images />} disabled={generating} onClick={() => setChoosing(true)}>
+                  {chosen.length ? `Photos (${chosen.length})` : "Choose photos"}
+                </Button>
+              </div>
             </div>
           ) : visual ? (
             <>
@@ -331,6 +367,11 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                   {visual.width} × {visual.height}
                 </span>
                 <div className="ml-auto flex items-center gap-1.5">
+                  <Tooltip label="Choose the photos the design is built on: upload, Google Drive or the photo library">
+                    <Button size="sm" icon={<Images />} disabled={generating || editing} onClick={() => setChoosing(true)}>
+                      {chosen.length ? `Photos (${chosen.length})` : "Photos"}
+                    </Button>
+                  </Tooltip>
                   {visual.kind === "html" ? (
                     editing ? (
                       <Button size="sm" variant="primary" icon={<Check />} onClick={finishEditing}>
@@ -416,9 +457,25 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
             <div className="flex min-h-[360px] flex-1 flex-col items-center justify-center rounded-[24px] border border-dashed border-line-strong px-8 text-center">
               <ImagePlus className="mb-3 size-6 text-faint" />
               <div className="text-[15px] font-medium">No visual yet</div>
-              <Button className="mt-4" variant="accent" icon={<Sparkles />} disabled={generating} onClick={() => run({ target: "visual" })}>
-                Design the visual
-              </Button>
+              <p className="mt-1 max-w-sm text-[13px] leading-relaxed text-muted">
+                {chosen.length
+                  ? `It will be built on the ${plural(chosen.length, "photo")} you chose.`
+                  : hasPhotos
+                    ? post.event_id
+                      ? "The brain picks the event's best photos, or you choose them."
+                      : "The brain picks fitting photos from the library, or you choose them."
+                    : "This event has no photos yet. Upload some, or pick them from Google Drive."}
+              </p>
+              <div className="mt-4 flex flex-wrap justify-center gap-2">
+                {hasPhotos ? (
+                  <Button variant="accent" icon={<Sparkles />} disabled={generating} onClick={() => run({ target: "visual" })}>
+                    Design the visual
+                  </Button>
+                ) : null}
+                <Button variant={hasPhotos ? "outline" : "accent"} icon={<Images />} disabled={generating} onClick={() => setChoosing(true)}>
+                  {chosen.length ? `Photos (${chosen.length})` : "Choose photos"}
+                </Button>
+              </div>
             </div>
           )}
         </section>
@@ -579,6 +636,18 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
           )}
         </section>
       </div>
+
+      <PhotoChooser
+        open={choosing}
+        onClose={() => setChoosing(false)}
+        schoolId={post.school_id}
+        event={post.event_id ? { id: post.event_id, title: post.event_title ?? "this event" } : null}
+        value={chosen}
+        max={post.media_type === "carousel" ? 8 : 4}
+        videos={post.media_type === "video" || post.media_type === "story"}
+        confirmLabel={(count) => (visuals.length ? `Redesign with ${plural(count, "photo")}` : `Design with ${plural(count, "photo")}`)}
+        onConfirm={designWith}
+      />
 
       <Confirm
         open={confirmDelete}

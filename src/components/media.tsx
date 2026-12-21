@@ -153,7 +153,7 @@ export function MediaPicker({ eventId, value, onChange, prefer, max = 12 }: { ev
   if (!eventId) return <p className="rounded-2xl border border-dashed border-line-strong px-4 py-5 text-center text-[13px] text-muted">Choose an event to pick from its photos and videos.</p>;
   if (isLoading || !data) return <Skeleton className="h-28" />;
   const media = [...data.media].sort((a, b) => (prefer ? Number(b.kind === prefer) - Number(a.kind === prefer) : 0));
-  if (!media.length) return <EmptyState className="rounded-2xl border border-dashed border-line-strong py-8" title="No media in this event yet">Add files to the event's Drive folder, or upload them from Knowledge Base.</EmptyState>;
+  if (!media.length) return <EmptyState className="rounded-2xl border border-dashed border-line-strong py-8" title="No photos in this event yet">Upload some, or pick them from Google Drive, with the button below.</EmptyState>;
   const toggle = (id: string) => onChange(value.includes(id) ? value.filter((item) => item !== id) : value.length >= max ? value : [...value, id]);
   return (
     <div>

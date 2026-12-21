@@ -10,6 +10,7 @@ import type { MediaItem } from "./types";
 
 export interface UploadItem {
   id: string;
+  /** Where the file goes: an event's id, or libraryTarget(school) for a school's photo library. */
   eventId: string;
   eventTitle: string;
   name: string;
@@ -21,7 +22,12 @@ export interface UploadItem {
 
 interface Entry extends UploadItem {
   file: File | null;
+  onUploaded?: (media: MediaItem) => void;
 }
+
+const LIBRARY = "library:";
+/** The upload target for a school's photo library: photos that belong to no event. */
+export const libraryTarget = (schoolId: string) => `${LIBRARY}${schoolId}`;
 
 const PARALLEL = 2;
 let entries: Entry[] = [];
@@ -39,9 +45,10 @@ function publish() {
 
 const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Sends one file to an event in pieces, resuming from where the server says it got to. */
-async function send(eventId: string, file: File, onProgress: (sent: number) => void): Promise<MediaItem> {
-  const opened = await api<{ id: string; chunk: number }>("uploads", { body: { event_id: eventId, name: file.name, size: file.size, mime: file.type } });
+/** Sends one file to an event (or a photo library) in pieces, resuming from where the server says it got to. */
+async function send(target: string, file: File, onProgress: (sent: number) => void): Promise<MediaItem> {
+  const where = target.startsWith(LIBRARY) ? { school_id: target.slice(LIBRARY.length) } : { event_id: target };
+  const opened = await api<{ id: string; chunk: number }>("uploads", { body: { ...where, name: file.name, size: file.size, mime: file.type } });
   try {
     let offset = 0;
     while (offset < file.size) {
@@ -103,9 +110,14 @@ function pump() {
         publish();
       }
     })
-      .then(() => {
+      .then((media) => {
         next.state = "done";
         next.sent = next.size;
+        try {
+          next.onUploaded?.(media);
+        } catch {
+          // A closed dialog no longer cares; the file is uploaded either way.
+        }
       })
       .catch((error: unknown) => {
         next.state = "failed";
@@ -120,8 +132,9 @@ function pump() {
         if (mine.every((entry) => entry.state === "done" || entry.state === "failed")) {
           const done = mine.filter((entry) => entry.state === "done").length;
           const failed = mine.length - done;
-          if (failed) toast.error(`${failed} file${failed === 1 ? "" : "s"} could not be uploaded to “${next.eventTitle}”`);
-          else toast.success(`Uploaded ${done} file${done === 1 ? "" : "s"} to “${next.eventTitle}”`);
+          const where = next.eventId.startsWith(LIBRARY) ? next.eventTitle : `“${next.eventTitle}”`;
+          if (failed) toast.error(`${failed} file${failed === 1 ? "" : "s"} could not be uploaded to ${where}`);
+          else toast.success(`Uploaded ${done} file${done === 1 ? "" : "s"} to ${where}`);
         }
         pump();
       });
@@ -131,15 +144,18 @@ function pump() {
 const MEDIA = /^(image|video)\//;
 const BY_NAME = /\.(jpe?g|png|webp|gif|heic|heif|mp4|mov|m4v|webm)$/i;
 
-/** Adds photos and videos to the queue for an event. Returns how many were accepted. */
-export function enqueueUploads(eventId: string, eventTitle: string, files: File[]): number {
+/**
+ * Adds photos and videos to the queue for an event, or for a school's photo library (see
+ * libraryTarget). `onUploaded` hears about each file once it is in. Returns how many were accepted.
+ */
+export function enqueueUploads(eventId: string, eventTitle: string, files: File[], options: { onUploaded?: (media: MediaItem) => void } = {}): number {
   const accepted = files.filter((file) => MEDIA.test(file.type) || BY_NAME.test(file.name));
   if (accepted.length < files.length) toast.error(`${files.length - accepted.length} file${files.length - accepted.length === 1 ? " is" : "s are"} not a photo or video and ${files.length - accepted.length === 1 ? "was" : "were"} left out`);
   if (!accepted.length) return 0;
   // A new batch for an event replaces the finished rows of its earlier batches.
   entries = entries.filter((entry) => entry.eventId !== eventId || entry.state === "waiting" || entry.state === "sending");
   for (const file of accepted) {
-    entries.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, eventId, eventTitle, name: file.name, size: file.size, sent: 0, state: "waiting", file });
+    entries.push({ id: `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`, eventId, eventTitle, name: file.name, size: file.size, sent: 0, state: "waiting", file, onUploaded: options.onUploaded });
   }
   publish();
   pump();

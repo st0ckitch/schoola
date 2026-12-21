@@ -122,6 +122,90 @@ function OwnedFolder({ school }: { school: School }) {
   );
 }
 
+/** Lets the team pick photos from their own Google Drive while making a post. */
+function PickerCard({ origin, clientSet }: { origin: string; clientSet: boolean }) {
+  const { boot, refresh, isAdmin } = useApp();
+  const picker = boot.providers.drive.picker;
+  const [key, setKey] = React.useState("");
+  const [busy, setBusy] = React.useState(false);
+  const save = async (value: string) => {
+    setBusy(true);
+    const saved = await attempt(() => api("settings/secret", { body: { name: "google_picker_key", value } }));
+    setBusy(false);
+    if (saved) {
+      setKey("");
+      toast.success(value ? "Picking from Google Drive is switched on" : "Picking from Google Drive is switched off");
+      refresh();
+    }
+  };
+  return (
+    <Card className="p-6">
+      <SectionTitle
+        title="Pick photos from Google Drive"
+        hint="When making a post, anyone in the team can pick photos straight from their own Google Drive, shared drives included. Each person signs in with Google the first time. The platform can only open the files they pick, and copies them in."
+        action={
+          picker.ready ? (
+            <Pill tone="green" icon={<Check />}>
+              On
+            </Pill>
+          ) : (
+            <Pill tone="outline">Off</Pill>
+          )
+        }
+      />
+      {!clientSet ? <Notice className="mt-4">This uses the Google sign-in client. Save it first under Google account above (steps 1 to 4); the Drive connection itself can stay as it is.</Notice> : null}
+      <div className="mt-5 grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
+        <Steps>
+          {[
+            <>
+              In <B>Google Cloud Console</B>, in the same project as the sign-in client, enable the <B>Google Picker API</B>.
+            </>,
+            <>
+              Under <B>APIs &amp; Services → Credentials</B>, choose <B>Create credentials → API key</B>. Restrict it to <B>Websites</B> with the address below, and to the <B>Google Picker API</B>.
+            </>,
+            <>
+              Open the sign-in client under <B>Clients</B> and add this address under <B>Authorised JavaScript origins</B>:
+              <span className="mt-1.5 flex items-center gap-2">
+                <code className="min-w-0 flex-1 truncate rounded-lg bg-ink/[0.05] px-2 py-1 font-mono text-[12px]">{origin || "…"}</code>
+                <Button size="sm" icon={<Copy />} disabled={!origin} onClick={() => copyText(origin, "Address copied")}>
+                  Copy
+                </Button>
+              </span>
+            </>,
+            <>Paste the API key here and save it.</>,
+          ]}
+        </Steps>
+        <div className="space-y-3">
+          {picker.set ? (
+            <div className="flex items-center justify-between gap-3 rounded-[18px] bg-wash p-4">
+              <span className="flex items-center gap-2 text-[13.5px]">
+                <Check className="size-4 text-green-ink" /> API key saved{picker.ready ? "" : ": the sign-in client is still missing"}
+              </span>
+              {isAdmin ? (
+                <Button size="sm" variant="ghost" loading={busy} className="text-rose-ink" onClick={() => save("")}>
+                  Remove
+                </Button>
+              ) : null}
+            </div>
+          ) : (
+            <>
+              <Field label="API key">
+                <Input value={key} disabled={!isAdmin} onChange={(event) => setKey(event.target.value)} placeholder="AIza…" autoComplete="off" />
+              </Field>
+              <div className="flex justify-end">
+                <Button variant="primary" loading={busy} disabled={!isAdmin || key.trim().length < 30} onClick={() => save(key.trim())}>
+                  Save key
+                </Button>
+              </div>
+            </>
+          )}
+          <p className="text-[12.5px] leading-relaxed text-muted">The key is used by people's browsers to open Google's picker, so it is not secret in the way the other keys are; restricting it to this site and to the Picker API keeps it from being used anywhere else.</p>
+        </div>
+      </div>
+    </Card>
+  );
+}
+
 export function SourcesSettings() {
   const { boot, refresh, isAdmin } = useApp();
   const router = useRouter();
@@ -438,6 +522,8 @@ export function SourcesSettings() {
           </div>
         </div>
       </Card>
+
+      <PickerCard origin={redirect ? new URL(redirect).origin : ""} clientSet={drive.google.clientSet} />
 
       <Notice icon={<CalendarDays />} action={<Button size="sm" onClick={() => router.push("/settings?tab=calendars")}>Open Calendars</Button>}>
         Calendars have their own page now: where events are fetched from, and which Google Calendar the events you add here are put into.

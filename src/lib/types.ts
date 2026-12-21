@@ -451,6 +451,8 @@ export interface ProviderStatus {
     google: { clientSet: boolean; connected: boolean; email: string | null };
     /** Whether the connection in use is allowed to add events to Google Calendar. */
     calendar: boolean;
+    /** Picking photos from Google Drive: its API key is saved, and with the sign-in client it is ready. */
+    picker: { set: boolean; ready: boolean };
   };
 }
 

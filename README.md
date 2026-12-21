@@ -64,7 +64,13 @@ There are two ways to connect, both under **Settings → Google Drive**:
 - **Google account.** Sign in once with Google. Works with an ordinary Drive, including a personal Gmail. The platform asks only for access to the files it creates (`drive.file`) and keeps its own folder per school. Needs an OAuth client from Google Cloud; the page shows the redirect address to register.
 - **Service account.** For a folder in a **shared drive**, with the service account added as Content manager. Google does not let a service account store files in an ordinary My Drive folder. In this mode, event folders and files that someone adds directly in Drive are also brought into the platform on the next sync (sub-folders named like "Photos" or "Videos" belong to their event; folders named after a year, term or month are groupings).
 
-Deleting an event made in the platform moves its Drive folder to Drive's bin.
+Deleting an event made in the platform moves its Drive folder to Drive's bin. Photos uploaded for a school without an event (for a post that is not about one event) go to a `Photo library` folder next to the event folders.
+
+### Photos for a post
+
+A post's visual is always built on real photos. In the Post Generator, **Choose photos** (on the post, or in the new-post dialog) offers three ways to supply them: upload from the computer, pick from Google Drive, or choose among the photos already in the workspace. Uploaded and picked photos are added to the post's event (or the school's photo library) and copied to Drive like any other upload.
+
+**Picking from Google Drive** uses Google's own picker. Each person signs in with their own Google account the first time and sees their own Drive and shared drives; the platform is granted access only to the files they pick, downloads them once with that person's short-lived token, and does not keep the token. To switch it on, in the Google Cloud project of the sign-in client: enable the **Google Picker API**, create an **API key** restricted to the site's address and to the Picker API, and add the site's address to the client's **Authorised JavaScript origins**. Then paste the key under **Settings → Google Drive → Pick photos from Google Drive**. The sign-in client must be saved (it is the one used for the Google account connection); the Drive connection itself can be either kind.
 
 ### Events fetched from calendars and newsletters
 
@@ -96,6 +102,7 @@ It uses the same Google connection as Drive, so enable the **Google Calendar API
 | `SETUP_CODE` | Optional. Required to create the first admin account when set. |
 | `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `GOOGLE_SERVICE_ACCOUNT_JSON` | Optional fallbacks for keys normally entered in Settings. |
 | `GOOGLE_OAUTH_CLIENT_ID`, `GOOGLE_OAUTH_CLIENT_SECRET` | Optional fallback for the Google sign-in client normally entered in Settings. |
+| `GOOGLE_PICKER_API_KEY` | Optional fallback for the Google Picker API key normally entered in Settings. |
 | `ADMIN_API_TOKEN` | Optional, 32 characters or more. Lets a script call the API as an admin with `Authorization: Bearer …`, for one-off maintenance. When you are done, call `POST /api/maintenance/close` with it (the token stops working at once) and unset the variable. |
 | `PORT` | Port to listen on (default 3000). |
 

@@ -1,13 +1,15 @@
 import type { EventItem, MediaItem, ReferencePost, School } from "@/lib/types";
 import { logActivity } from "../activity";
 import { all, find, get, insert, list, remove, update } from "../db";
-import { HttpError, badRequest, notFound, oneOf, requireString, route } from "../http";
+import { HttpError, badRequest, notFound, oneOf, publicOrigin, requireString, route } from "../http";
+import { startJob } from "../jobs";
 import { mediaForEvent, mediaRow, originalResponse, present, thumbResponse } from "../media";
 import { calendarFor, dropCalendarEntry } from "../calendar";
 import { rememberDeleted } from "../feeds";
-import { mirrorStatus, queueCopy, queueMissingCopies, trashCopy } from "../mirror";
+import { mirrorStatus, queueCopy, queueLibraryCopy, queueMissingCopies, trashCopy } from "../mirror";
+import { PickError, bringFromDrive, checkPicked, projectNumber } from "../picked";
 import { startAnalysis, startExampleReading } from "../pipeline";
-import { getSettings } from "../settings";
+import { getSecret, getSettings, oauthClient } from "../settings";
 import { dropVariants, fileResponse, guessMime, removeStored, storeBuffer, storeUpload } from "../storage";
 import { abortUpload, appendChunk, beginUpload, finishUpload, uploadRow } from "../uploads";
 import { uploadPath } from "../paths";
@@ -175,9 +177,53 @@ route("POST", "events/:id/media", async (ctx) => {
   return created;
 });
 
+/** What the browser needs to open Google's file picker. The client ID and the key are public by design. */
+route("GET", "drive/picker", (ctx) => {
+  const client = oauthClient();
+  const key = getSecret("google_picker_key");
+  const appId = projectNumber(client?.client_id);
+  const missing = [!client ? "the Google sign-in client" : null, !key ? "the picker's API key" : null, client && !appId ? "a project number in the client ID" : null].filter(Boolean);
+  return { ready: !missing.length, client_id: client?.client_id ?? null, api_key: key, app_id: appId, origin: publicOrigin(ctx.req), missing };
+});
+
+/** Photos picked from someone's own Google Drive: copied into an event, or the school's photo library. */
+route("POST", "media/from-drive", async (ctx) => {
+  const body = await ctx.json();
+  const event = body.event_id ? (find<EventItem>("events", body.event_id) ?? null) : null;
+  if (body.event_id && !event) throw notFound("Event not found");
+  const school = find<School>("schools", event?.school_id ?? body.school_id);
+  if (!school) throw badRequest("Choose a school");
+  let picked;
+  try {
+    picked = checkPicked(body.files, body.token);
+  } catch (error) {
+    if (error instanceof PickError) throw badRequest(error.message);
+    throw error;
+  }
+  const where = event ? `“${event.title}”` : `the ${school.short_name} photo library`;
+  const job = startJob({ type: "media.from_drive", label: `Copying ${picked.files.length === 1 ? "a photo" : `${picked.files.length} photos`} from Google Drive`, school_id: school.id, user: ctx.user }, async (work) => {
+    work.stage("Copying from Google Drive", 0.1);
+    const result = await bringFromDrive({ ...picked, school, event, onProgress: (done) => work.stage(`Copied ${done} of ${picked.files.length}`, 0.1 + (0.85 * done) / picked.files.length) });
+    if (result.media.length) {
+      logActivity({ user: ctx.user, school_id: school.id, type: "media.uploaded", entity: event ? "event" : undefined, entity_id: event?.id, title: `Copied ${result.media.length === 1 ? "a photo" : `${result.media.length} photos`} from Google Drive to ${where}` });
+      if (event) queueCopy(event.id, "files");
+      else queueLibraryCopy(school.id);
+    }
+    if (!result.media.length && result.failed.length) throw new PickError(`Nothing could be copied. ${result.failed[0].name}: ${result.failed[0].error}`);
+    return { media: result.media.map((id) => present(mediaRow(id)!)), failed: result.failed };
+  });
+  return { job };
+});
+
 // Large files come in pieces: open an upload, send the pieces in order, then finish it.
 route("POST", "uploads", async (ctx) => {
   const body = await ctx.json();
+  // To an event, or (without one) to the school's photo library.
+  if (!body.event_id) {
+    const school = find<School>("schools", body.school_id);
+    if (!school) throw badRequest("Choose a school");
+    return beginUpload({ event_id: null, school_id: school.id, name: body.name, size: body.size, mime: body.mime, user_id: ctx.user.id });
+  }
   const event = find<EventItem>("events", body.event_id);
   if (!event) throw notFound("Event not found");
   return beginUpload({ event_id: event.id, school_id: event.school_id, name: body.name, size: body.size, mime: body.mime, user_id: ctx.user.id });
@@ -198,6 +244,17 @@ route("PUT", "uploads/:id", async (ctx) => {
 route("POST", "uploads/:id/complete", async (ctx) => {
   const upload = uploadRow(ctx.params.id);
   if (!upload) throw notFound("This upload is no longer open. Start it again.");
+  if (!upload.event_id) {
+    const school = find<School>("schools", upload.school_id);
+    if (!school) {
+      abortUpload(upload);
+      throw notFound("The school no longer exists");
+    }
+    const mediaId = await finishUpload(upload);
+    logActivity({ user: ctx.user, school_id: school.id, type: "media.uploaded", title: `Uploaded “${upload.name}” to the ${school.short_name} photo library` });
+    queueLibraryCopy(school.id);
+    return present(mediaRow(mediaId)!);
+  }
   const event = find<EventItem>("events", upload.event_id);
   if (!event) {
     abortUpload(upload);

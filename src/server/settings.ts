@@ -100,7 +100,7 @@ export function decrypt(payload: string): string | null {
   }
 }
 
-export type SecretName = "anthropic" | "gemini" | "google_service_account" | "google_oauth_client" | "google_oauth_token";
+export type SecretName = "anthropic" | "gemini" | "google_service_account" | "google_oauth_client" | "google_oauth_token" | "google_picker_key";
 
 const ENV_FALLBACK: Record<SecretName, string[]> = {
   anthropic: ["SCHOLA_ANTHROPIC_API_KEY", "ANTHROPIC_API_KEY"],
@@ -108,6 +108,7 @@ const ENV_FALLBACK: Record<SecretName, string[]> = {
   google_service_account: ["GOOGLE_SERVICE_ACCOUNT_JSON"],
   google_oauth_client: [],
   google_oauth_token: [],
+  google_picker_key: ["GOOGLE_PICKER_API_KEY"],
 };
 
 function fromEnv(name: SecretName): string | null {
@@ -196,6 +197,7 @@ export function providerStatus(): ProviderStatus {
       set: service.set || connected,
       source: connected ? "settings" : service.source,
       hint: null,
+      picker: { set: secretInfo("google_picker_key").set, ready: secretInfo("google_picker_key").set && clientSet },
       email: serviceAccount()?.client_email ?? null,
       mode: connected ? "google" : service.set ? "service" : null,
       google: { clientSet, connected, email: connected ? google!.email : null },

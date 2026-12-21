@@ -438,7 +438,7 @@ function usesPhoto(html: string, mediaIds: string[]): boolean {
 }
 
 const NO_PHOTOS = (event: EventItem) =>
-  new AIError(`“${event.title}” has no photos or videos yet, and every visual is built on the event's own pictures. Add photos to the event in the Knowledge Base, then generate the visual again.`, "claude");
+  new AIError(`“${event.title}” has no photos or videos yet, and every visual is built on real pictures. Press “Choose photos” to upload some, pick them from Google Drive or from the photo library, then design the visual.`, "claude");
 
 export async function designVisuals(request: DesignRequest, onVisual?: (visual: DesignedVisual) => void): Promise<{ visuals: DesignedVisual[]; model: string }> {
   const settings = getSettings();

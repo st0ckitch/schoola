@@ -1,6 +1,6 @@
 "use client";
 
-import { Sparkles } from "lucide-react";
+import { Images, Sparkles } from "lucide-react";
 import Link from "next/link";
 import * as React from "react";
 import useSWR from "swr";
@@ -9,6 +9,7 @@ import type { VisualFonts } from "@/lib/visual-doc";
 import { api, attempt } from "@/lib/client";
 import { FormatChoice, LanguageChoice, PlatformToggles, defaultLanguage } from "./idea-sheet";
 import { MediaPicker } from "./media";
+import { PhotoChooser } from "./photo-chooser";
 import { useApp } from "./providers";
 import { Button, Field, Input, Modal, Notice, Segmented, Select, Textarea } from "./ui";
 
@@ -53,6 +54,9 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
   );
   const [form, setForm] = React.useState(defaults);
   const [busy, setBusy] = React.useState(false);
+  const [choosing, setChoosing] = React.useState(false);
+  // While Google's picker is open this dialog steps aside, keeping what was filled in.
+  const [suspended, setSuspended] = React.useState(false);
   const { data: preset } = useSWR<{ event: EventItem }>(open && eventId ? `events/${eventId}` : null);
   const { data: events } = useSWR<EventItem[]>(open && form.school_id ? `events?school=${form.school_id}&when=all` : null);
 
@@ -72,8 +76,9 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
   const copyReady = boot.providers[copyEngine].set;
   const visualReady = boot.settings.models.visualEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
   const event = events?.find((item) => item.id === form.event_id);
-  // Visuals are always built on the event's own pictures, so an event without any cannot have one yet.
-  const noPhotos = form.mode === "full" && !!event && !(event.images || event.videos);
+  // Visuals are always built on real pictures: an event without any needs some chosen first.
+  const noPhotos = form.mode === "full" && !!event && !(event.images || event.videos) && !form.media_ids.length;
+  const maxPhotos = form.media_type === "carousel" ? 8 : 4;
   const blocked = !copyReady || (form.mode === "full" && !visualReady) || noPhotos;
 
   const submit = async () => {
@@ -88,8 +93,9 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
   };
 
   return (
+    <>
     <Modal
-      open={open}
+      open={open && !suspended}
       onOpenChange={(value) => !value && onClose()}
       title="New post"
       description={`Copy is written by ${copyEngine === "gemini" ? "Gemini" : "Claude"}, the visual is designed by ${boot.settings.models.visualEngine === "gemini" ? "Gemini" : "Claude"}. Both work from the knowledge base and your playbooks.`}
@@ -111,8 +117,8 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
             {!copyReady ? "No AI engine is connected yet, so nothing can be written." : "The visual engine is not connected yet. Switch to copy only, or connect it."}
           </Notice>
         ) : noPhotos ? (
-          <Notice tone="amber" action={<Link href={`/knowledge?event=${form.event_id}`}><Button size="sm">Open the event</Button></Link>}>
-            This event has no photos or videos yet. Visuals are always built on the event&apos;s own pictures: add some to the event, or switch to copy only.
+          <Notice tone="amber" action={<Button size="sm" icon={<Images />} onClick={() => setChoosing(true)}>Choose photos</Button>}>
+            This event has no photos or videos yet, and visuals are always built on real pictures. Upload some, pick them from Google Drive or from the photo library, or switch to copy only.
           </Notice>
         ) : null}
         <div className="grid gap-4 sm:grid-cols-[170px_minmax(0,1fr)]">
@@ -156,11 +162,15 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
         <Field label="Direction" hint="optional">
           <Textarea rows={3} value={form.direction} onChange={(event) => setForm({ ...form, direction: event.target.value })} placeholder="What should this post do? Anything it must mention, the angle you want, who it is for." />
         </Field>
-        {form.event_id ? (
-          <Field label="Photos to use" hint="optional: the brain picks the event's best ones otherwise">
-            <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} />
-          </Field>
-        ) : null}
+        <Field label="Photos to use" hint={form.event_id ? "optional: the brain picks the event's best ones otherwise" : "optional: the brain picks fitting ones from the photo library otherwise"}>
+          {form.event_id ? <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} max={maxPhotos} /> : null}
+          <div className="mt-2 flex flex-wrap items-center gap-2">
+            <Button size="sm" icon={<Images />} disabled={!form.school_id} onClick={() => setChoosing(true)}>
+              Upload or choose photos
+            </Button>
+            {!form.event_id && form.media_ids.length ? <span className="text-[12.5px] text-muted">{form.media_ids.length} chosen</span> : null}
+          </div>
+        </Field>
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Working title" hint="optional" className="sm:col-span-1">
             <Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="The brain names it" />
@@ -174,5 +184,22 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
         </div>
       </div>
     </Modal>
+    <PhotoChooser
+      open={open && choosing}
+      onClose={() => setChoosing(false)}
+      schoolId={form.school_id}
+      event={event ? { id: event.id, title: event.title } : null}
+      value={form.media_ids}
+      max={maxPhotos}
+      videos={form.media_type === "video" || form.media_type === "story"}
+      title="Photos for the new post"
+      confirmLabel={(count) => `Use ${count === 1 ? "this photo" : `these ${count} photos`}`}
+      onConfirm={(media_ids) => {
+        setForm((current) => ({ ...current, media_ids }));
+        setChoosing(false);
+      }}
+      onSuspend={setSuspended}
+    />
+    </>
   );
 }

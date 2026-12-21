@@ -54,11 +54,13 @@ route("PATCH", "schools/:id", async (ctx) => {
     if (!value) {
       patch.drive_folder_id = null;
       patch.drive_folder_url = null;
+      patch.drive_library_id = null;
     } else {
       const id = drive.parseFolderId(value);
       if (!id) throw badRequest("That does not look like a Google Drive folder link");
       patch.drive_folder_id = id;
       patch.drive_folder_url = drive.folderUrl(id);
+      patch.drive_library_id = null;
       patch.last_sync_at = null;
       patch.last_sync_status = null;
     }
@@ -197,8 +199,9 @@ route(
   "settings/secret",
   async (ctx) => {
     const body = await ctx.json();
-    const name = oneOf(body.name, ["anthropic", "gemini", "google_service_account", "google_oauth_client"] as const, "Secret") as SecretName;
+    const name = oneOf(body.name, ["anthropic", "gemini", "google_service_account", "google_oauth_client", "google_picker_key"] as const, "Secret") as SecretName;
     let value = typeof body.value === "string" ? body.value.trim() : "";
+    if (value && name === "google_picker_key" && !/^AIza[0-9A-Za-z_-]{30,}$/.test(value)) throw badRequest("That does not look like a Google API key. It starts with AIza and is about 39 characters long.");
     if (value && name === "google_service_account") {
       const parsed = parseJSON<{ client_email?: string; private_key?: string; type?: string } | null>(value, null);
       if (!parsed?.client_email || !parsed.private_key) throw badRequest("Paste the full service account JSON key file (it contains client_email and private_key)");
@@ -219,7 +222,7 @@ route(
       }
     }
     setSecret(name, value || null);
-    const label = name === "anthropic" ? "Claude API key" : name === "gemini" ? "Gemini API key" : name === "google_oauth_client" ? "Google sign-in client" : "Google Drive service account";
+    const label = name === "anthropic" ? "Claude API key" : name === "gemini" ? "Gemini API key" : name === "google_oauth_client" ? "Google sign-in client" : name === "google_picker_key" ? "Google Drive photo picker" : "Google Drive service account";
     logActivity({ user: ctx.user, type: "settings.connection", title: `${value ? "Connected" : "Removed"} ${label}` });
     return { providers: providerStatus() };
   },
@@ -412,7 +415,7 @@ route(
   async (ctx) => {
     await drive.oauthDisconnect();
     // Folders the platform made in that account are no longer reachable.
-    run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0 WHERE drive_folder_owned = 1");
+    run("UPDATE schools SET drive_folder_id = NULL, drive_folder_url = NULL, drive_folder_owned = 0, drive_library_id = NULL WHERE drive_folder_owned = 1");
     logActivity({ user: ctx.user, type: "settings.connection", title: "Disconnected the Google account" });
     return { providers: providerStatus() };
   },

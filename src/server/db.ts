@@ -383,6 +383,25 @@ const MIGRATIONS: string[] = [
   ALTER TABLE events ADD COLUMN external_url TEXT;
   CREATE INDEX events_import ON events(import_source_id, external_id);
   `,
+  // 5: photos uploaded for a school without an event (its photo library), and that library's Drive folder.
+  `
+  CREATE TABLE uploads_next (
+    id TEXT PRIMARY KEY,
+    event_id TEXT,
+    school_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    mime TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    received INTEGER NOT NULL DEFAULT 0,
+    tmp_path TEXT NOT NULL,
+    created_by TEXT,
+    created_at TEXT NOT NULL
+  );
+  INSERT INTO uploads_next SELECT id, event_id, school_id, name, mime, size, received, tmp_path, created_by, created_at FROM uploads;
+  DROP TABLE uploads;
+  ALTER TABLE uploads_next RENAME TO uploads;
+  ALTER TABLE schools ADD COLUMN drive_library_id TEXT;
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
