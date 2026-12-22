@@ -581,7 +581,22 @@ function designSpecs(text) {
     const out = slides.slice(0, count).map((slide, i) => {
       if (i === 0) return { ...blank, layout: "photo", headline: lines(slide.title), photo: photo(0), tag: field("Location") ? "" : "", note: "Cover: the strongest photo under the promise" };
       if (i === count - 1) return { ...blank, layout: "closing", headline: lines(slide.title), body: slide.body, cta: cta || "Find out more", photo: photo(i), note: "Closing slide with the call to action" };
-      return { ...blank, layout: i % 2 ? "feature" : "statement", headline: lines(slide.title), body: slide.body, stat: i % 2 ? "" : String(i + 1).padStart(2, "0"), photo: photo(i), note: "One point per slide, a new photo each time" };
+      // Inner slides cycle through the layouts, so every layout gets drawn in tests.
+      const inner = ["feature", "statement", "split", "poster", "steps", "counter", "quote", "ribbon", "podium", "collage", "date"];
+      const layout = inner[(i - 1) % inner.length];
+      const extra =
+        layout === "steps" || layout === "counter"
+          ? { groups: [{ label: layout === "counter" ? "43/45" : "Apply", flag: "", items: [slide.body || "First step"] }, { label: layout === "counter" ? "100%" : "Test", flag: "", items: ["Second step"] }, { label: layout === "counter" ? "5%" : "Interview", flag: "", items: ["Third step"] }] }
+          : layout === "quote"
+            ? { body: slide.body || slide.title, people: [{ name: "A parent", role: "Year 4", photo: photo(i) }] }
+            : layout === "podium"
+              ? { people: [{ name: "First Student", role: "1st place", photo: photo(i) }, { name: "Second Student", role: "2nd place", photo: photo(i + 1) }] }
+              : layout === "collage"
+                ? { gallery: [photo(i), photo(i + 1), photo(i + 2)].filter(Boolean) }
+                : layout === "date"
+                  ? { stat: "17", eyebrow: "November" }
+                  : {};
+      return { ...blank, layout, headline: lines(slide.title), body: slide.body, stat: layout === "statement" ? String(i + 1).padStart(2, "0") : "", photo: photo(i), ...extra, note: "One point per slide, a new photo each time" };
     });
     return { slides: out };
   }

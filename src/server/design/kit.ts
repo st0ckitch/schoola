@@ -303,7 +303,7 @@ export function chipStack(c: Canvas, chips: Chip[], x: number, y: number, opts: 
   chips.forEach((chip, i) => {
     const top = y + i * (h + gap);
     const textW = textWidth(chip.text, size, style) + chipExtras(chip, size);
-    const inner = chipInner(c, chip, size, style, ink, `${opts.slot ?? "chip"}.${i}`);
+    const inner = chipInner(c, chip, size, style, ink, chips.length === 1 && opts.slot && !/\./.test(opts.slot) && opts.slot !== "chip" ? opts.slot : `${opts.slot ?? "chip"}.${i}`);
     const pad = size * 0.34;
     widest = Math.max(widest, textW + pad);
     const bleed = opts.bleed !== false;

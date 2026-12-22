@@ -3,7 +3,7 @@
 // the layouts, so every visual stays on brand.
 import { z } from "zod";
 
-export const LAYOUTS = ["announcement", "speaker", "photo", "spotlight", "feature", "list", "statement", "greeting", "closing", "split", "collage", "quote", "date"] as const;
+export const LAYOUTS = ["announcement", "speaker", "photo", "spotlight", "feature", "list", "statement", "greeting", "closing", "split", "collage", "quote", "date", "poster", "steps", "counter", "ribbon", "podium"] as const;
 export type LayoutId = (typeof LAYOUTS)[number];
 
 export const LAYOUT_GUIDE: Record<LayoutId, { use: string; slots: string; photo: "required" | "optional" | "none" }> = {
@@ -67,6 +67,31 @@ export const LAYOUT_GUIDE: Record<LayoutId, { use: string; slots: string; photo:
     slots: "stat: the day of the month as digits (e.g. “17”), eyebrow: the month and weekday (e.g. “November · Saturday”), headline 1–3 lines with one `bar`, chips: time and place, cta optional, photo optional.",
     photo: "optional",
   },
+  poster: {
+    use: "One strong photo that fills the whole post, with the headline on a brand-colour panel at the foot: a trip, a performance, a match, a campaign cover.",
+    slots: "headline 1–3 lines with one `bar` or `soft` line, subtitle optional, chips optional (one or two), photo (full bleed; set focus on the subject), cta optional.",
+    photo: "required",
+  },
+  steps: {
+    use: "A numbered sequence: how to apply, the stages of a competition, a programme's path, a timeline.",
+    slots: "headline 1–2 lines, groups: 2–5 groups, each with a label (the step's name) and items: one short line explaining it (or none); photo optional (a small shape in a corner).",
+    photo: "optional",
+  },
+  counter: {
+    use: "Two to four figures that tell the story together: scores, places, funds raised, years, participants.",
+    slots: "headline 1–2 lines, groups: 2–4 groups, each with label = the figure (e.g. “43/45”, “100%”, “12 588 ₾”) and items[0] = what it is (four words at most); photo optional.",
+    photo: "optional",
+  },
+  ribbon: {
+    use: "A bold announcement where the headline runs across a diagonal band over the photo: a campaign, a deadline, a competition, a big news item.",
+    slots: "headline 1–3 short lines (they sit on the band, five words a line at most), eyebrow optional, chips optional (date, deadline), photo (fills the post), cta optional.",
+    photo: "required",
+  },
+  podium: {
+    use: "A team, winners or a group of people with names: a competition team, new prefects, award winners, guest speakers.",
+    slots: "headline 1–2 lines, people: 2–3 people, each with name, role (a place such as “1st place”, a subject, or a title) and photo; a group photo as photo (optional, shown behind).",
+    photo: "required",
+  },
   closing: {
     use: "The last slide of a carousel: the takeaway and what to do next.",
     slots: "headline 1–2 lines, cta (required), body: the website or another contact line, photo optional (a strip at the bottom).",
@@ -113,7 +138,7 @@ export const SlideSpec = z.object({
   body: z.string().describe("A short sentence where the layout has room for one, or empty"),
   stat: z.string().describe("A big figure for the statement layout, or empty"),
   chips: z.array(Chip),
-  people: z.array(Person),
+  people: z.array(Person).describe("At most three; two for a speaker card"),
   photo: PhotoUse.nullable(),
   gallery: z.array(PhotoUse).describe("For the collage layout: two to four photos, largest first; otherwise empty"),
   groups: z.array(Group),
@@ -186,7 +211,7 @@ export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): 
     people: (Array.isArray(input.people) ? input.people : [])
       .map((person) => ({ name: text(person?.name, 60), role: text(person?.role, 120), photo: photo(person?.photo) }))
       .filter((person) => person.name || person.photo)
-      .slice(0, 2),
+      .slice(0, 3),
     photo: photo(input.photo),
     gallery: (Array.isArray(input.gallery) ? input.gallery : []).map((use) => photo(use)).filter((use): use is PhotoUse => !!use).slice(0, 4),
     groups: (Array.isArray(input.groups) ? input.groups : [])
