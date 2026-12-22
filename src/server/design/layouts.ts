@@ -26,6 +26,8 @@ import {
   paragraphHeight,
   paragraphHtml,
   photoFrame,
+  photoImg,
+  shapeRadius,
   swipeCue,
   watermark,
 } from "./kit";
@@ -151,7 +153,7 @@ function announcement(c: Canvas, s: SlideSpec) {
     const draws: Draw[] = [];
     draws.push(() => watermark(c, -W * 0.12, c.vt + c.vh * (c.wide ? 0.1 : 0.22), (c.wide ? 0.5 : 0.78) * W, 0.07));
     draws.push(() => band(c, c.wide ? [[W * 0.5, c.H], [W, c.H * 0.16], [W, c.H]] : [[0, c.vt + c.vh * (c.kind === "square" ? 0.84 : 0.9)], [W, c.vt + c.vh * (c.kind === "square" ? 0.5 : 0.56)], [W, c.H], [0, c.H]], t.soft));
-    if (photo) draws.push(() => photoFrame(c, photo, { x: cx - D / 2, y: cy - D / 2, w: D, h: D }, { shape: "circle", ring: 12 * u, ringColor: t.circle }));
+    if (photo) draws.push(() => photoFrame(c, photo, { x: cx - D / 2, y: cy - D / 2, w: D, h: D }, { shape: c.frame, ring: 12 * u, ringColor: t.circle }));
     let y = logoAndBadge(c, s, c.wide ? 0.19 : 0.28, draws) + 40 * u * k;
     const x = c.mx;
     const fullW = c.wide ? cx - D / 2 - x - 28 * u : W - 2 * x;
@@ -455,8 +457,7 @@ function feature(c: Canvas, s: SlideSpec) {
     const D = c.wide ? c.H * 1.06 : W * (c.kind === "square" ? 0.66 : 0.84);
     const cx = c.wide ? W - D * 0.42 : W * (c.kind === "square" ? 0.66 : 0.6);
     const cy = c.wide ? c.H * 0.56 : c.vb - D * 0.38;
-    draws.push(() => circleShape(c, cx, cy, D, t.circle));
-    draws.push(() => photoFrame(c, photo, { x: cx - D * 0.45, y: cy - D * 0.45, w: D * 0.9, h: D * 0.9 }, { shape: "circle" }));
+    draws.push(() => photoFrame(c, photo, { x: cx - D * 0.45, y: cy - D * 0.45, w: D * 0.9, h: D * 0.9 }, { shape: c.frame, ring: D * 0.05, ringColor: t.circle }));
     let y = logoAndBadge(c, s, c.wide ? 0.19 : 0.28, draws);
     y = showLogo(c) ? y + 44 * u * k : c.safeTop + 20 * u;
     const x = c.mx;
@@ -572,7 +573,7 @@ function statement(c: Canvas, s: SlideSpec) {
       draws.push(() => paragraphHtml(c, s.body, x, bodyTop, textW * 0.94, { style, max: 34 * u * k, min: 22 * u, maxLines: 4, slot: "body" }).html);
       y = bodyTop + paragraphHeight(s.body, textW * 0.94, { style, max: 34 * u * k, min: 22 * u, maxLines: 4 });
     }
-    if (photo) draws.unshift(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: "circle", ring: 14 * u, ringColor: t.circle }));
+    if (photo) draws.unshift(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
     draws.push(() => swipeCue(c));
     return { draws, overflow: y - regionBottom };
   });
@@ -592,7 +593,7 @@ function greeting(c: Canvas, s: SlideSpec) {
     const archH = c.vh * (c.wide ? 0.8 : 0.5);
     const archX = c.wide ? W - archW - 70 * u : W - archW - W * 0.08;
     const archY = c.vb - floorH - archH + (c.wide ? 0 : 6 * u);
-    draws.push(() => photoFrame(c, photo, { x: archX, y: archY, w: archW, h: archH }, { shape: "arch", ring: 14 * u, ringColor: t.circle }));
+    draws.push(() => photoFrame(c, photo, { x: archX, y: archY, w: archW, h: archH }, { shape: c.frame === "circle" ? "arch" : c.frame, ring: 14 * u, ringColor: t.circle }));
     let y = logoAndBadge(c, s, c.wide ? 0.19 : 0.3, draws) + (c.wide ? 40 : 90) * u * k;
     const x = c.mx;
     const textW = c.wide ? archX - x - 40 * u : W - 2 * x;
@@ -631,7 +632,7 @@ function closing(c: Canvas, s: SlideSpec) {
     if (photo) {
       const cx = c.wide ? W - D / 2 - 60 : W - D / 2 - c.mx;
       const cy = c.wide ? c.H * 0.5 : c.safeTop + D / 2;
-      draws.push(() => photoFrame(c, photo, { x: cx - D / 2, y: cy - D / 2, w: D, h: D }, { shape: "circle", ring: 14 * u, ringColor: t.circle }));
+      draws.push(() => photoFrame(c, photo, { x: cx - D / 2, y: cy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
     }
     const x = c.mx;
     const textW = c.wide && photo ? W - D - x - 100 : W - 2 * x;
@@ -660,6 +661,269 @@ function closing(c: Canvas, s: SlideSpec) {
   });
 }
 
+// ---- split -----------------------------------------------------------------------------------
+
+/** A photo panel with only its inner edge shaped, so the frame of the look shows where it meets the text. */
+function photoPanel(c: Canvas, use: PhotoUse | null, rect: Rect, inner: "bottom" | "right"): string {
+  if (!use || !c.photos.has(use.id)) return "";
+  const R = Math.min(rect.w, rect.h) * 0.5;
+  const big = (inner === "bottom" ? rect.w : rect.h) * 0.5;
+  const radius =
+    c.frame === "circle"
+      ? inner === "bottom" ? `0 0 ${px(big)} ${px(big)} / 0 0 ${px(R * 0.5)} ${px(R * 0.5)}` : `0 ${px(R * 0.5)} ${px(R * 0.5)} 0 / 0 ${px(big)} ${px(big)} 0`
+      : c.frame === "arch"
+        ? inner === "bottom" ? `0 0 ${px(R)} 0` : `0 ${px(R)} 0 0`
+        : c.frame === "leaf"
+          ? inner === "bottom" ? `0 0 ${px(R * 0.9)} 0` : `0 0 ${px(R * 0.9)} 0`
+          : inner === "bottom" ? `0 0 ${px(40 * c.u)} ${px(40 * c.u)}` : `0 ${px(40 * c.u)} ${px(40 * c.u)} 0`;
+  c.taken.push(rect);
+  return `<div style="position:absolute;left:${px(rect.x)};top:${px(rect.y)};width:${px(rect.w)};height:${px(rect.h)};overflow:hidden;border-radius:${radius};background:${c.theme.circle}">${photoImg(c, use, rect.w, rect.h)}</div>`;
+}
+
+/** The logo on a small plate in the brand colour, for corners where a photo sits. */
+function logoPlate(c: Canvas, x: number, y: number, share: number): { html: string; bottom: number } {
+  const box = logoBox(c, share);
+  if (!box.h) return { html: "", bottom: y };
+  const padX = 28 * c.u;
+  const padY = 22 * c.u;
+  const html = `<div style="position:absolute;left:0;top:0;width:${px(x + box.w + padX)};height:${px(y + box.h + padY)};background:${c.theme.bg};border-bottom-right-radius:${px(30 * c.u)}"></div>${logoHtml(c, x, y, box.w).html}`;
+  return { html, bottom: y + box.h };
+}
+
+function split(c: Canvas, s: SlideSpec) {
+  const t = c.theme;
+  const { W, u } = c;
+  const photo = mainPhoto(c, s);
+  const top = c.kind === "portrait" || c.kind === "vertical";
+  fit(c, (k) => {
+    const draws: Draw[] = [];
+    let overflow = 0;
+    let x: number;
+    let y: number;
+    let textW: number;
+    let bleed = true;
+    if (top) {
+      const photoBottom = c.vt + c.vh * (c.kind === "vertical" ? 0.47 : 0.5);
+      draws.push(() => photoPanel(c, photo, { x: 0, y: 0, w: W, h: photoBottom }, "bottom"));
+      if (showLogo(c)) draws.push(() => logoPlate(c, c.mx, c.safeTop, 0.26).html);
+      x = c.mx;
+      y = photoBottom + 46 * u * k;
+      textW = W - 2 * x;
+    } else {
+      const pw = W * (c.wide ? 0.46 : 0.44);
+      draws.push(() => photoPanel(c, photo, { x: 0, y: 0, w: pw, h: c.H }, "right"));
+      x = pw + 52 * u;
+      textW = W - x - c.mx;
+      bleed = false;
+      const logo = logoBox(c, c.wide ? 0.17 : 0.24);
+      if (showLogo(c)) draws.push(() => logoHtml(c, x, c.safeTop, logo.w).html);
+      y = (showLogo(c) ? c.safeTop + logo.h : c.safeTop) + 40 * u * k;
+    }
+    if (s.eyebrow) {
+      const size = 32 * u * k;
+      const at = y;
+      draws.push(() => paragraphHtml(c, s.eyebrow, x, at, textW, { style: eyebrowStyle(c), max: size, min: 20 * u, maxLines: 1, slot: "eyebrow" }).html);
+      y += size * 1.24 + 10 * u * k;
+    }
+    const ctaH = s.cta ? ctaHeight(36 * u * k) : 0;
+    const bottom = c.safeBottom - (ctaH ? ctaH + 24 * u : 0);
+    const chipStyle: TextStyle = { ...t.display, weight: 700 };
+    const chipsH = s.chips.length ? chipStackHeight(s.chips.length, chipSize(s.chips, chipStyle, textW, 40 * u * k, 22 * u)) + 26 * u : 0;
+    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (top ? 86 : 74) * u * k, min: 42 * u, maxHeight: Math.max(60, bottom - y - chipsH - (s.body ? 70 * u : 0)), maxLines: 4 });
+    const headTop = y;
+    draws.push(() => headlineHtml(c, head, x, headTop, textW, { bleed }).html);
+    y += headlineHeight(head.lines.length, head.size);
+    if (s.body) {
+      const style: TextStyle = { ...t.text, weight: 500 };
+      const at = y + 22 * u * k;
+      const opts = { style, max: 32 * u * k, min: 22 * u, maxLines: 3 };
+      draws.push(() => paragraphHtml(c, s.body, x, at, textW, { ...opts, slot: "body" }).html);
+      y = at + paragraphHeight(s.body, textW, opts);
+    }
+    if (s.chips.length) {
+      const size = chipSize(s.chips, chipStyle, textW, 40 * u * k, 22 * u);
+      const at = y + 26 * u * k;
+      draws.push(() => chipStack(c, s.chips, x, at, { size, style: chipStyle, bleed }).html);
+      y = at + chipStackHeight(s.chips.length, size);
+    }
+    if (s.cta) draws.push(() => ctaBox(c, s.cta, x, c.safeBottom - ctaH, 36 * u * k, textW, bleed).html);
+    overflow = y - bottom;
+    draws.push(() => swipeCue(c));
+    return { draws, overflow };
+  });
+}
+
+// ---- collage ---------------------------------------------------------------------------------
+
+function collage(c: Canvas, s: SlideSpec) {
+  const t = c.theme;
+  const { W, u } = c;
+  const shots = [...s.gallery, s.photo, ...s.people.map((p) => p.photo)].filter((use, i, all): use is PhotoUse => !!use && c.photos.has(use.id) && all.findIndex((other) => other?.id === use.id) === i).slice(0, 4);
+  if (!shots.length) {
+    const fallback = mainPhoto(c, s);
+    if (fallback) shots.push(fallback);
+  }
+  const radius = c.frame === "rounded" || c.frame === "circle" ? 30 * u : 0;
+  const tile = (use: PhotoUse, r: Rect, i: number) => {
+    c.taken.push(r);
+    const corner = c.frame === "arch" && i === 0 ? `${px(r.w / 2)} ${px(r.w / 2)} 0 0` : c.frame === "leaf" ? `${px(Math.min(r.w, r.h) * 0.45)} 0 ${px(Math.min(r.w, r.h) * 0.45)} 0` : px(radius);
+    return `<div style="position:absolute;left:${px(r.x)};top:${px(r.y)};width:${px(r.w)};height:${px(r.h)};overflow:hidden;border-radius:${corner};background:${t.circle}">${photoImg(c, use, r.w, r.h)}</div>`;
+  };
+  fit(c, (k) => {
+    const draws: Draw[] = [];
+    const gap = 14 * u;
+    let area: Rect;
+    let overflow = 0;
+    if (c.wide) {
+      const colW = W * 0.4;
+      let y = logoAndBadge(c, s, 0.18, draws) + 30 * u * k;
+      const head = layoutHeadline(lines(s, ""), t.display, colW - c.mx, { max: 72 * u * k, min: 40 * u, maxHeight: c.safeBottom - y - 60 * u, maxLines: 4 });
+      const at = y;
+      draws.push(() => headlineHtml(c, head, c.mx, at, colW - c.mx, { bleed: true }).html);
+      y += headlineHeight(head.lines.length, head.size);
+      overflow = y - c.safeBottom;
+      area = { x: colW + 20 * u, y: c.safeTop, w: W - colW - 20 * u - c.mx, h: c.safeBottom - c.safeTop };
+    } else {
+      let y = logoAndBadge(c, s, 0.28, draws) + 40 * u * k;
+      const head = layoutHeadline(lines(s, ""), t.display, W - 2 * c.mx, { max: 88 * u * k, min: 46 * u, maxHeight: c.vh * 0.3, maxLines: 3 });
+      const at = y;
+      draws.push(() => headlineHtml(c, head, c.mx, at, W - 2 * c.mx, { bleed: true }).html);
+      y += headlineHeight(head.lines.length, head.size) + 40 * u * k;
+      const bottom = c.kind === "vertical" ? c.safeBottom : c.vb - c.mx * 0.8;
+      area = { x: c.mx, y, w: W - 2 * c.mx, h: bottom - y };
+      overflow = c.vh * 0.36 - area.h;
+    }
+    const rects: Rect[] = [];
+    const n = shots.length;
+    if (n <= 1) rects.push(area);
+    else if (n === 2) {
+      const half = (area.w - gap) / 2;
+      rects.push({ x: area.x, y: area.y, w: half, h: area.h }, { x: area.x + half + gap, y: area.y, w: half, h: area.h });
+    } else if (n === 3) {
+      const big = (area.w - gap) * 0.6;
+      const small = area.w - gap - big;
+      const sh = (area.h - gap) / 2;
+      rects.push({ x: area.x, y: area.y, w: big, h: area.h }, { x: area.x + big + gap, y: area.y, w: small, h: sh }, { x: area.x + big + gap, y: area.y + sh + gap, w: small, h: sh });
+    } else {
+      const hw = (area.w - gap) / 2;
+      const hh = (area.h - gap) / 2;
+      for (let i = 0; i < 4; i++) rects.push({ x: area.x + (i % 2) * (hw + gap), y: area.y + Math.floor(i / 2) * (hh + gap), w: hw, h: hh });
+    }
+    shots.forEach((use, i) => draws.push(() => tile(use, rects[i], i)));
+    if (s.tag) {
+      const size = 32 * u;
+      draws.push(() => chipStack(c, [{ text: s.tag, icon: "none", flag: "" }], c.mx, area.y + area.h - size * 1.24 - 24 * u, { size, slot: "tag", style: { ...t.display, weight: 800 } }).html);
+    }
+    draws.push(() => swipeCue(c));
+    return { draws, overflow };
+  });
+}
+
+// ---- quote -----------------------------------------------------------------------------------
+
+function quote(c: Canvas, s: SlideSpec) {
+  const t = c.theme;
+  const { W, u } = c;
+  const person = s.people[0] ?? { name: "", role: "", photo: null };
+  const portrait = hasPhoto(c, person.photo) ? person.photo : hasPhoto(c, s.photo) ? s.photo : null;
+  const words = s.body || s.headline.map((line) => line.text).join(" ");
+  const label = s.body ? (s.eyebrow || s.headline.map((line) => line.text).join(" ")) : s.eyebrow;
+  fit(c, (k) => {
+    const draws: Draw[] = [];
+    draws.push(() => watermark(c, W * 0.46, c.vt + c.vh * 0.42, W * 0.78, 0.07));
+    const D = portrait ? (c.wide ? c.H * 0.62 : W * (c.kind === "square" ? 0.24 : 0.3)) : 0;
+    let y = logoAndBadge(c, s, c.wide ? 0.18 : 0.28, draws);
+    y = (showLogo(c) ? y : c.safeTop) + 30 * u * k;
+    const x = c.mx;
+    const textW = c.wide && portrait ? W - D - x - 110 : W - 2 * x;
+    if (label) {
+      const laid = layoutHeadline([{ text: label, mark: "soft" }], t.display, textW, { max: 38 * u * k, min: 24 * u, maxHeight: 120 * u, maxLines: 2 });
+      const at = y;
+      draws.push(() => headlineHtml(c, laid, x, at, textW, { bleed: true, slot: s.body ? "h" : "eyebrow" }).html);
+      y += headlineHeight(laid.lines.length, laid.size) + 20 * u * k;
+    }
+    const markSize = (c.wide ? 170 : 240) * u * k;
+    const markTop = y - markSize * 0.18;
+    draws.push(() => `<div style="position:absolute;left:${px(x - markSize * 0.05)};top:${px(markTop)};${fontCss({ ...t.display, caps: false }, markSize)}line-height:1;color:${t.soft}">“</div>`);
+    y += markSize * 0.52;
+    const nameStyle: TextStyle = { ...t.display, weight: 800 };
+    const footH = portrait && !c.wide ? D + 30 * u : 140 * u;
+    const bottom = c.safeBottom - footH;
+    const style: TextStyle = { ...t.text, weight: 700 };
+    const opts = { style, max: (c.wide ? 46 : 58) * u * k, min: 28 * u, maxLines: 7, lineHeight: 1.22 };
+    const at = y;
+    draws.push(() => paragraphHtml(c, words, x, at, textW, { ...opts, slot: s.body ? "body" : "h.0" }).html);
+    y += paragraphHeight(words, textW, opts);
+    // Who said it: portrait in the look's frame with the name beside it.
+    const footTop = c.wide ? c.safeBottom - 120 * u : c.safeBottom - (portrait ? D : 110 * u);
+    if (portrait) {
+      if (c.wide) draws.push(() => photoFrame(c, portrait, { x: W - D - 60, y: (c.H - D) / 2, w: D, h: D }, { shape: c.frame, ring: 12 * u, ringColor: t.circle }));
+      else draws.push(() => photoFrame(c, portrait, { x, y: footTop, w: D, h: D }, { shape: c.frame, ring: 10 * u, ringColor: t.circle }));
+    }
+    const nx = portrait && !c.wide ? x + D + 40 * u : x;
+    const nw = W - nx - c.mx;
+    const ny = portrait && !c.wide ? footTop + D / 2 - 50 * u : footTop;
+    if (person.name) draws.push(() => paragraphHtml(c, person.name, nx, ny, nw, { style: nameStyle, max: 42 * u * k, min: 26 * u, maxLines: 2, lineHeight: 1.1, slot: "pname.0" }).html);
+    if (person.role) draws.push(() => paragraphHtml(c, person.role, nx, ny + (person.name ? 50 * u * k : 0), nw, { style: { ...t.text, weight: 400, italic: true }, max: 28 * u * k, min: 20 * u, maxLines: 2, color: t.light, slot: "prole.0" }).html);
+    draws.push(() => swipeCue(c));
+    return { draws, overflow: y - bottom };
+  });
+}
+
+// ---- date ------------------------------------------------------------------------------------
+
+function dateLayout(c: Canvas, s: SlideSpec) {
+  const t = c.theme;
+  const { W, u } = c;
+  const photo = hasPhoto(c, s.photo) ? s.photo : mainPhoto(c, s);
+  const day = s.stat || (s.chips.find((chip) => chip.icon === "date")?.text.match(/\d{1,2}/)?.[0] ?? "");
+  const chips = s.chips.filter((chip) => !(chip.icon === "date" && !s.stat));
+  fit(c, (k) => {
+    const draws: Draw[] = [];
+    const D = photo ? (c.wide ? c.H * 0.84 : W * (c.kind === "square" ? 0.42 : 0.52)) : 0;
+    const pcx = c.wide ? W - D / 2 - 40 : W - D * 0.46;
+    const pcy = c.wide ? c.H / 2 : c.vb - D * 0.46;
+    if (photo) draws.push(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
+    let y = logoAndBadge(c, s, c.wide ? 0.18 : 0.28, draws) + 36 * u * k;
+    const x = c.mx;
+    const textW = c.wide ? pcx - D / 2 - x - 40 : W - 2 * x;
+    // The date in a white block from the edge: the day huge, the month beneath.
+    if (day) {
+      const style: TextStyle = { ...t.display, weight: 800 };
+      const daySize = (c.wide ? 150 : 210) * u * k;
+      const monthSize = (c.wide ? 30 : 38) * u * k;
+      const pad = 26 * u * k;
+      const inner = Math.max(textWidth(day, daySize, style), s.eyebrow ? textWidth(s.eyebrow, monthSize, { ...style, caps: true }) : 0);
+      const h = daySize * 0.86 + (s.eyebrow ? monthSize * 1.4 : 0) + pad * 1.4;
+      const at = y;
+      draws.push(() => {
+        c.taken.push({ x: 0, y: at, w: x + inner + pad, h });
+        return `<div style="position:absolute;left:0;top:${px(at)};width:${px(x + inner + pad * 1.6)};height:${px(h)};background:${t.bar}"></div><div class="ln caps" data-slot="stat" style="position:absolute;left:${px(x)};top:${px(at + pad * 0.5)};${fontCss(style, daySize)}line-height:${px(daySize * 0.9)};color:${t.barInk}">${esc(capsText(day))}</div>${s.eyebrow ? `<div class="ln caps" data-slot="eyebrow" style="position:absolute;left:${px(x)};top:${px(at + pad * 0.5 + daySize * 0.9)};${fontCss({ ...style, weight: 700 }, monthSize)}line-height:1.2;color:${t.barInk}">${esc(capsText(s.eyebrow))}</div>` : ""}`;
+      });
+      y += h + 36 * u * k;
+    }
+    const regionBottom = c.wide ? c.safeBottom - (s.cta ? 70 * u : 0) : pcy - D / 2 - 24 * u;
+    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (c.wide ? 66 : 80) * u * k, min: 40 * u, maxHeight: Math.max(60, (photo && !c.wide ? Math.max(regionBottom, c.vt + c.vh * 0.62) : c.safeBottom) - y - 40 * u), maxLines: 4 });
+    const headTop = y;
+    draws.push(() => headlineHtml(c, head, x, headTop, textW, { bleed: true }).html);
+    y += headlineHeight(head.lines.length, head.size);
+    const circle = photo && !c.wide ? { cx: pcx, cy: pcy, r: D / 2 + 14 * u } : null;
+    const ctaH = s.cta ? ctaHeight(36 * u * k) : 0;
+    if (chips.length) {
+      const chipStyle: TextStyle = { ...t.display, weight: 700 };
+      let size = 40 * u * k;
+      const at = y + 30 * u * k;
+      for (let pass = 0; pass < 3; pass++) size = chipSize(chips, chipStyle, c.wide ? textW : roomBeside(c, x, at, at + chipStackHeight(chips.length, size), circle, 20 * u), 40 * u * k, 22 * u);
+      const chosen = size;
+      draws.push(() => chipStack(c, chips, x, at, { size: chosen, style: chipStyle }).html);
+      y = at + chipStackHeight(chips.length, size);
+    }
+    if (s.cta) draws.push(() => ctaBox(c, s.cta, x, c.safeBottom - ctaH, 36 * u * k, c.wide ? textW : W * 0.5).html);
+    draws.push(() => swipeCue(c));
+    return { draws, overflow: y + 20 * u - (s.cta ? c.safeBottom - ctaH : c.safeBottom) };
+  });
+}
+
 export const LAYOUT_RENDERERS: Record<SlideSpec["layout"], (c: Canvas, s: SlideSpec) => void> = {
   announcement,
   speaker,
@@ -670,4 +934,8 @@ export const LAYOUT_RENDERERS: Record<SlideSpec["layout"], (c: Canvas, s: SlideS
   statement,
   greeting,
   closing,
+  split,
+  collage,
+  quote,
+  date: dateLayout,
 };

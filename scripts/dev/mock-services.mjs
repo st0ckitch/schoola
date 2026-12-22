@@ -549,7 +549,7 @@ function designSpecs(text) {
   const says = text.split("WHAT IT SAYS")[1]?.split("WHAT IT IS FOR")[0] ?? "";
   const about = text.split("WHAT IT IS FOR")[1]?.split("LAYOUTS")[0] ?? "";
   const field = (label) => about.match(new RegExp(`- ${label}: (.+)`))?.[1]?.trim() ?? "";
-  const blank = { eyebrow: "", headline: [], subtitle: "", body: "", stat: "", chips: [], people: [], photo: null, groups: [], cta: "", badge: "", tag: "", decor: "none", note: "" };
+  const blank = { eyebrow: "", headline: [], subtitle: "", body: "", stat: "", chips: [], people: [], photo: null, gallery: [], groups: [], cta: "", badge: "", tag: "", decor: "none", note: "" };
   const photo = (i, zoom = 1) => (photos.length ? { id: photos[i % photos.length], focus_x: 50, focus_y: 40, zoom } : null);
   const lines = (t) => {
     const words = String(t || "").split(/\s+/).filter(Boolean);

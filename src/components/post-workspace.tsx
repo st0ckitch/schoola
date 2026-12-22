@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, Palette, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -87,6 +87,7 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   const [exporting, setExporting] = React.useState(false);
   const [confirmDelete, setConfirmDelete] = React.useState(false);
   const [choosing, setChoosing] = React.useState(false);
+  const [restyling, setRestyling] = React.useState(false);
   // The event's own photos, to know whether a visual can be designed without choosing any.
   const { data: eventData } = useSWR<{ event: EventItem; media: MediaItem[] }>(post?.event_id ? `events/${post.event_id}` : null);
   const shown = post?.visuals?.[Math.min(selected, Math.max(0, (post?.visuals?.length ?? 1) - 1))];
@@ -241,6 +242,16 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     if (done) toast.success(`Downloaded ${Object.keys(CANVASES).length} sizes${visuals.length > 1 ? ` of ${visuals.length} slides` : ""}`);
   };
 
+  const restyle = async () => {
+    setRestyling(true);
+    const next = await attempt(() => api<Post & { look: string }>(`posts/${post.id}/restyle`, { body: {} }));
+    setRestyling(false);
+    if (!next) return;
+    void mutate(next, { revalidate: false });
+    void refresh("posts");
+    toast.success(`New look: ${next.look}`);
+  };
+
   const finishEditing = async () => {
     const html = mainFrame.current?.currentHtml();
     setEditing(false);
@@ -392,6 +403,13 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                   {visual.width} × {visual.height}
                 </span>
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+                  {resizable ? (
+                    <Tooltip label="Same words and photos in another colour tone and photo shape. Press again for the next one.">
+                      <Button size="sm" icon={<Palette />} loading={restyling} disabled={generating || editing} onClick={restyle}>
+                        New look
+                      </Button>
+                    </Tooltip>
+                  ) : null}
                   <Tooltip label="Choose the photos the design is built on: upload, Google Drive or the photo library">
                     <Button size="sm" icon={<Images />} disabled={generating || editing} onClick={() => setChoosing(true)}>
                       {chosen.length ? `Photos (${chosen.length})` : "Photos"}

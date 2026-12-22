@@ -3,7 +3,7 @@
 // the layouts, so every visual stays on brand.
 import { z } from "zod";
 
-export const LAYOUTS = ["announcement", "speaker", "photo", "spotlight", "feature", "list", "statement", "greeting", "closing"] as const;
+export const LAYOUTS = ["announcement", "speaker", "photo", "spotlight", "feature", "list", "statement", "greeting", "closing", "split", "collage", "quote", "date"] as const;
 export type LayoutId = (typeof LAYOUTS)[number];
 
 export const LAYOUT_GUIDE: Record<LayoutId, { use: string; slots: string; photo: "required" | "optional" | "none" }> = {
@@ -46,6 +46,26 @@ export const LAYOUT_GUIDE: Record<LayoutId, { use: string; slots: string; photo:
     use: "A holiday or celebration greeting: Teacher's Day, Children's Day, New Year, graduation.",
     slots: "headline 1–3 lines with the key words on `soft`, decor “doodles”, photo (an arch at the bottom: the school's own people, never stock), body optional.",
     photo: "required",
+  },
+  split: {
+    use: "A photo-led post with the text beside it: a news item, a programme, an achievement, a cover. A cleaner alternative to photo and feature.",
+    slots: "eyebrow optional, headline 2–4 lines with one line on a `bar`, body optional (20 words at most), chips optional (date, place), cta optional, photo (a tall panel down one side).",
+    photo: "required",
+  },
+  collage: {
+    use: "A recap with several good photos: a trip, a sports day, a concert, a celebration.",
+    slots: "headline 1–3 lines with one line on a `bar`, gallery: two to four different photos (the first is shown largest), tag optional (a short label, such as the event's name).",
+    photo: "required",
+  },
+  quote: {
+    use: "Someone's words: a student, a parent, a teacher, an alumnus, a guest.",
+    slots: "body: the quote itself, exactly as said or written in the material, 35 words at most (never invented), people[0]: who said it, with role and photo (a portrait), headline optional: a short label line such as “Student voice”.",
+    photo: "optional",
+  },
+  date: {
+    use: "Save the date: an event whose date matters most.",
+    slots: "stat: the day of the month as digits (e.g. “17”), eyebrow: the month and weekday (e.g. “November · Saturday”), headline 1–3 lines with one `bar`, chips: time and place, cta optional, photo optional.",
+    photo: "optional",
   },
   closing: {
     use: "The last slide of a carousel: the takeaway and what to do next.",
@@ -95,6 +115,7 @@ export const SlideSpec = z.object({
   chips: z.array(Chip),
   people: z.array(Person),
   photo: PhotoUse.nullable(),
+  gallery: z.array(PhotoUse).describe("For the collage layout: two to four photos, largest first; otherwise empty"),
   groups: z.array(Group),
   cta: z.string().describe("Call to action, two to four words, or empty"),
   badge: z.string().describe("Id of a partner or programme logo for the top-right corner, from the list, or empty"),
@@ -102,13 +123,47 @@ export const SlideSpec = z.object({
   decor: z.enum(["none", "doodles"]),
   note: z.string().describe("One line for the marketer on why this layout and photo"),
 });
-export type SlideSpec = z.infer<typeof SlideSpec>;
+/**
+ * The look a post is drawn in: a colour tone and the shape photos are cropped into. Chosen by the
+ * system so that posts in a row look different, the same for every slide of a post.
+ */
+export const TONES = ["brand", "light", "deep"] as const;
+export const FRAMES = ["circle", "arch", "leaf", "rounded"] as const;
+export interface Look {
+  tone: (typeof TONES)[number];
+  frame: (typeof FRAMES)[number];
+}
+/** The order looks rotate in: each step changes both the tone and the frame. */
+export const LOOKS: Look[] = [
+  { tone: "brand", frame: "circle" },
+  { tone: "light", frame: "arch" },
+  { tone: "deep", frame: "leaf" },
+  { tone: "brand", frame: "rounded" },
+  { tone: "light", frame: "circle" },
+  { tone: "deep", frame: "arch" },
+  { tone: "brand", frame: "leaf" },
+  { tone: "light", frame: "rounded" },
+  { tone: "deep", frame: "circle" },
+  { tone: "brand", frame: "arch" },
+  { tone: "light", frame: "leaf" },
+  { tone: "deep", frame: "rounded" },
+];
+export const lookName = (look: Look) => `${look.tone === "brand" ? "Brand blue" : look.tone === "light" ? "Light" : "Deep"} · ${look.frame}`;
+export const lookIndex = (look: Look | null | undefined) => (look ? LOOKS.findIndex((item) => item.tone === look.tone && item.frame === look.frame) : -1);
+
+export type SlideSpec = z.infer<typeof SlideSpec> & { look?: Look };
 
 export const DesignOut = z.object({ slides: z.array(SlideSpec) });
 
 const clamp = (value: number, low: number, high: number, fallback: number) => (Number.isFinite(value) ? Math.max(low, Math.min(high, value)) : fallback);
 
 /** Fills gaps and clamps numbers so a spec from any source renders safely. */
+export function normalizeLook(value: unknown): Look | undefined {
+  const look = value as Partial<Look> | null | undefined;
+  if (!look || !(TONES as readonly string[]).includes(look.tone ?? "") || !(FRAMES as readonly string[]).includes(look.frame ?? "")) return undefined;
+  return { tone: look.tone!, frame: look.frame! };
+}
+
 export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): SlideSpec {
   const photo = (use: PhotoUse | null | undefined): PhotoUse | null =>
     use && typeof use.id === "string" && use.id ? { id: use.id, focus_x: clamp(use.focus_x, 0, 100, 50), focus_y: clamp(use.focus_y, 0, 100, 40), zoom: clamp(use.zoom, 1, 3, 1) } : null;
@@ -133,6 +188,7 @@ export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): 
       .filter((person) => person.name || person.photo)
       .slice(0, 2),
     photo: photo(input.photo),
+    gallery: (Array.isArray(input.gallery) ? input.gallery : []).map((use) => photo(use)).filter((use): use is PhotoUse => !!use).slice(0, 4),
     groups: (Array.isArray(input.groups) ? input.groups : [])
       .map((group) => ({ label: text(group?.label, 40), flag: text(group?.flag, 2).toUpperCase(), items: (Array.isArray(group?.items) ? group.items : []).map((item) => text(item, 60)).filter(Boolean).slice(0, 4) }))
       .filter((group) => group.label || group.items.length)
@@ -142,10 +198,11 @@ export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): 
     tag: text(input.tag, 60),
     decor: input.decor === "doodles" ? "doodles" : "none",
     note: text(input.note, 240),
+    ...(normalizeLook(input.look) ? { look: normalizeLook(input.look) } : {}),
   };
 }
 
 /** Every photo a slide shows. */
 export function photosOf(spec: SlideSpec): string[] {
-  return [spec.photo?.id, ...spec.people.map((person) => person.photo?.id)].filter((id): id is string => !!id);
+  return [spec.photo?.id, ...spec.gallery.map((use) => use.id), ...spec.people.map((person) => person.photo?.id)].filter((id): id is string => !!id);
 }

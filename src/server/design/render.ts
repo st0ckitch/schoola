@@ -5,7 +5,8 @@ import type { School } from "@/lib/types";
 import { imageFile, mediaByIds } from "../media";
 import { Canvas, type PhotoInfo } from "./kit";
 import { LAYOUT_RENDERERS } from "./layouts";
-import { type SlideSpec, normalizeSpec, photosOf } from "./spec";
+import { type Look, LOOKS, type SlideSpec, lookIndex, normalizeLook, normalizeSpec, photosOf } from "./spec";
+import { list } from "../db";
 import { themeFor } from "./theme";
 
 const sizes = new Map<string, { width: number; height: number }>();
@@ -50,8 +51,10 @@ function hash(text: string): number {
 }
 
 export function renderSlide(spec: SlideSpec, options: RenderOptions): string {
-  const theme = themeFor(options.school, options.georgian);
+  const look = spec.look ?? LOOKS[0];
+  const theme = themeFor(options.school, options.georgian, look.tone);
   const canvas = new Canvas({
+    frame: look.frame,
     width: options.width,
     height: options.height,
     theme,
@@ -135,3 +138,21 @@ export function applyEdits(input: SlideSpec, html: string): SlideSpec {
 }
 
 export { normalizeSpec, photosOf };
+
+/**
+ * The look for a new design: the one after the look of the school's latest visual, so posts in a
+ * row differ in colour and photo shape. With `after`, simply the next one after that look.
+ */
+export function nextLook(schoolId: string, after?: Look | null): Look {
+  let current = after ?? null;
+  if (!current) {
+    const latest = list<{ spec: { look?: unknown } | null }>(
+      "visuals",
+      "SELECT v.spec FROM visuals v JOIN posts p ON p.id = v.post_id WHERE p.school_id = ? AND v.spec IS NOT NULL ORDER BY v.updated_at DESC LIMIT 1",
+      schoolId,
+    )[0];
+    current = normalizeLook(latest?.spec?.look) ?? null;
+  }
+  const at = lookIndex(current);
+  return LOOKS[at < 0 ? 0 : (at + 1) % LOOKS.length];
+}

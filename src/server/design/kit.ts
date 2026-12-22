@@ -30,7 +30,11 @@ export interface CanvasInput {
   index: number;
   total: number;
   seed: number;
+  /** Shape photos are cropped into, where a layout leaves it open. */
+  frame?: "circle" | "arch" | "leaf" | "rounded";
 }
+
+export type FrameShape = "rect" | "circle" | "arch" | "rounded" | "leaf";
 
 export function frameKind(width: number, height: number): FrameKind {
   const ratio = height / width;
@@ -63,6 +67,7 @@ export class Canvas {
   readonly photos: Map<string, PhotoInfo>;
   readonly index: number;
   readonly total: number;
+  readonly frame: "circle" | "arch" | "leaf" | "rounded";
   private parts: string[] = [];
   /** Areas already taken, so decorations keep out of them. */
   readonly taken: Rect[] = [];
@@ -77,6 +82,7 @@ export class Canvas {
     this.photos = input.photos;
     this.index = input.index;
     this.total = input.total;
+    this.frame = input.frame ?? "circle";
     // 4:5 posts show cropped to 3:4 in the profile grid (about 34 px off each side), so text keeps
     // well inside that. Stories and reels lose the top and bottom to the app's own interface.
     this.mx = this.kind === "landscape" ? 44 : 64 * this.u;
@@ -315,7 +321,7 @@ export function chipStack(c: Canvas, chips: Chip[], x: number, y: number, opts: 
 export const chipStackHeight = (count: number, size: number, gap?: number) => (count ? count * size * 1.24 + (count - 1) * (gap ?? size * 0.22) : 0);
 
 /** The call to action: underlined italic capitals in a white box from the left edge. */
-export function ctaBox(c: Canvas, text: string, x: number, y: number, size: number, maxWidth: number): Block {
+export function ctaBox(c: Canvas, text: string, x: number, y: number, size: number, maxWidth: number, bleed = true): Block {
   const style: TextStyle = { ...c.theme.display, weight: 800, italic: true };
   let s = size;
   const natural = textWidth(text, s, style);
@@ -323,9 +329,9 @@ export function ctaBox(c: Canvas, text: string, x: number, y: number, size: numb
   const h = s * 1.7;
   const pad = s * 0.5;
   const w = textWidth(text, s, style);
-  c.taken.push({ x: 0, y, w: x + w + pad, h });
+  c.taken.push({ x: bleed ? 0 : x - pad, y, w: (bleed ? x : pad) + w + pad, h });
   return {
-    html: `<div style="position:absolute;left:0;top:${px(y)};height:${px(h)};padding:0 ${px(pad)} 0 ${px(x)};display:flex;align-items:center;background:${c.theme.bar};width:max-content"><span class="caps" data-slot="cta" style="${fontCss(style, s)}line-height:1;color:${c.theme.barInk};text-decoration:underline;text-decoration-thickness:${px(Math.max(2, s * 0.07))};text-underline-offset:${px(s * 0.16)};white-space:nowrap">${shown(text, style)}</span></div>`,
+    html: `<div style="position:absolute;left:${px(bleed ? 0 : x - pad)};top:${px(y)};height:${px(h)};padding:0 ${px(pad)} 0 ${px(bleed ? x : pad)};display:flex;align-items:center;background:${c.theme.bar};width:max-content"><span class="caps" data-slot="cta" style="${fontCss(style, s)}line-height:1;color:${c.theme.barInk};text-decoration:underline;text-decoration-thickness:${px(Math.max(2, s * 0.07))};text-underline-offset:${px(s * 0.16)};white-space:nowrap">${shown(text, style)}</span></div>`,
     height: h,
     width: x + w + pad,
     size: s,
@@ -352,12 +358,22 @@ export function photoImg(c: Canvas, use: PhotoUse, w: number, h: number): string
   return `<img src="${info.url(source)}" alt="" style="position:absolute;left:${px(left)};top:${px(top)};width:${px(rw)};height:${px(rh)}">`;
 }
 
-export function photoFrame(c: Canvas, use: PhotoUse | null, rect: Rect, opts: { shape?: "rect" | "circle" | "arch" | "rounded"; ring?: number; ringColor?: string; radius?: number } = {}): string {
+/** Corner radii for a frame shape of the given size (the brand's circles, arches and leaves). */
+export function shapeRadius(shape: FrameShape, w: number, h: number, u: number): string {
+  const r = Math.min(w, h) / 2;
+  if (shape === "circle") return "50%";
+  if (shape === "arch") return `${px(w / 2)} ${px(w / 2)} 0 0`;
+  if (shape === "leaf") return `${px(r * 1.6)} 0 ${px(r * 1.6)} 0`;
+  if (shape === "rounded") return px(40 * u);
+  return "0";
+}
+
+export function photoFrame(c: Canvas, use: PhotoUse | null, rect: Rect, opts: { shape?: FrameShape; ring?: number; ringColor?: string } = {}): string {
   if (!use || !c.photos.has(use.id)) return "";
   const shape = opts.shape ?? "rect";
-  const radius = shape === "circle" ? "50%" : shape === "arch" ? `${px(rect.w / 2)} ${px(rect.w / 2)} 0 0` : shape === "rounded" ? px(opts.radius ?? 28 * c.u) : "0";
+  const radius = shapeRadius(shape, rect.w, rect.h, c.u);
   c.taken.push(rect);
-  const ring = opts.ring ? `<div style="position:absolute;left:${px(rect.x - opts.ring)};top:${px(rect.y - opts.ring)};width:${px(rect.w + opts.ring * 2)};height:${px(rect.h + opts.ring * 2)};border-radius:${shape === "circle" ? "50%" : shape === "arch" ? `${px(rect.w / 2 + opts.ring)} ${px(rect.w / 2 + opts.ring)} 0 0` : radius};background:${opts.ringColor ?? c.theme.circle}"></div>` : "";
+  const ring = opts.ring ? `<div style="position:absolute;left:${px(rect.x - opts.ring)};top:${px(rect.y - opts.ring)};width:${px(rect.w + opts.ring * 2)};height:${px(rect.h + opts.ring * 2)};border-radius:${shapeRadius(shape, rect.w + opts.ring * 2, rect.h + opts.ring * 2, c.u)};background:${opts.ringColor ?? c.theme.circle}"></div>` : "";
   return `${ring}<div style="position:absolute;left:${px(rect.x)};top:${px(rect.y)};width:${px(rect.w)};height:${px(rect.h)};overflow:hidden;border-radius:${radius};background:${c.theme.circle}">${photoImg(c, use, rect.w, rect.h)}</div>`;
 }
 

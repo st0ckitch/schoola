@@ -79,7 +79,8 @@ const PARTNER = /partner|accredit|programme|program\b|award|member|certif|\bib\b
 /** How well a logo suits a dark brand background, from what its label says it is made for. */
 function darkScore(asset: Pick<Asset, "label" | "name">): number {
   const text = describe(asset);
-  const forPart = text.match(/for ([^·|]+)/)?.[1] ?? "";
+  // What the label says the logo is made for; the file name never counts as part of that.
+  const forPart = (asset.label ?? "").toLowerCase().match(/for ([^·|]+)/)?.[1] ?? "";
   let score = 0;
   if (/dark|navy|blue|black|colou?red|brand/.test(forPart)) score += 4;
   if (/white|light/.test(forPart) && !/dark|navy|blue/.test(forPart)) score -= 6;
@@ -94,17 +95,29 @@ function themeAsset(asset: Asset): ThemeAsset {
   return { id: asset.id, url: `/api/assets/${asset.id}/file`, ratio: asset.width && asset.height ? asset.width / asset.height : 3, label: asset.label || asset.name };
 }
 
-export function themeFor(school: School, georgian: boolean): Theme {
+export type Tone = "brand" | "light" | "deep";
+
+/**
+ * The school's colours for one tone: "brand" sets everything on the main brand colour (as the
+ * school's own posts do), "light" on a pale tint of the brand's light colour with the main colour
+ * for type and bars, "deep" on the brand's darkest colour.
+ */
+export function themeFor(school: School, georgian: boolean, tone: Tone = "brand"): Theme {
   const colors = school.colors ?? ({} as School["colors"]);
-  const bg = hex(colors.primary, "#12284C");
-  const darkBg = luminance(bg) < 0.3;
-  const ink = darkBg ? "#FFFFFF" : hex(colors.text, "#14171F");
-  const secondary = hex(colors.secondary, mix(bg, "#FFFFFF", 0.55));
+  const primary = hex(colors.primary, "#12284C");
+  const secondary = hex(colors.secondary, mix(primary, "#FFFFFF", 0.55));
   const accent = hex(colors.accent, secondary);
-  const bar = darkBg ? "#FFFFFF" : bg;
+  const textColour = hex(colors.text, "#14171F");
+  const deep = luminance(textColour) < 0.06 && textColour !== primary ? textColour : mix(primary, "#000000", 0.38);
+  const bg = tone === "light" ? mix(secondary, "#FFFFFF", 0.86) : tone === "deep" ? deep : primary;
+  const darkBg = luminance(bg) < 0.3;
+  // Type and bars in the brand's main colour on a light ground; white on a dark one.
+  const strong = luminance(primary) < 0.3 ? primary : textColour;
+  const ink = darkBg ? "#FFFFFF" : strong;
+  const bar = darkBg ? "#FFFFFF" : strong;
   const barInk = darkBg ? bg : "#FFFFFF";
-  const soft = darkBg ? readableOn(secondary, bg) : mix(secondary, "#FFFFFF", 0.6);
-  const light = darkBg ? mix(secondary, "#FFFFFF", 0.45) : bg;
+  const soft = darkBg ? readableOn(secondary, bg) : readableOn(mix(secondary, "#FFFFFF", 0.3), strong);
+  const light = darkBg ? mix(secondary, "#FFFFFF", 0.45) : strong;
 
   const assets = list<Asset>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'logo' ORDER BY sort, created_at, id", school.id);
   const own = assets.filter((asset) => SCHOOL_MARK.test(describe(asset)) && !PARTNER.test(describe(asset)));
@@ -118,7 +131,7 @@ export function themeFor(school: School, georgian: boolean): Theme {
   const symbols = marks.filter(isSymbol);
   // The watermark is a faint white shape, so a white symbol is preferred whatever its label says.
   const colourWords = (asset: Asset) => describe(asset).replace(/for [^·|]+/g, "");
-  const symbol = symbols.find((asset) => /white/.test(colourWords(asset))) ?? byDark(symbols);
+  const symbol = darkBg ? (symbols.find((asset) => /white/.test(colourWords(asset))) ?? byDark(symbols)) : (symbols.find((asset) => !/white/.test(colourWords(asset))) ?? byDark(symbols));
   const badges = assets.filter((asset) => !marks.includes(asset));
 
   // Georgian is set in FiraGO capitals, as on the school's own posts; Latin text in English posts
@@ -134,8 +147,8 @@ export function themeFor(school: School, georgian: boolean): Theme {
     bar,
     barInk,
     soft,
-    softInk: bg,
-    circle: darkBg ? secondary : mix(secondary, "#FFFFFF", 0.4),
+    softInk: darkBg ? bg : strong,
+    circle: darkBg ? secondary : mix(secondary, "#FFFFFF", 0.2),
     accent,
     light,
     logo: logo ? themeAsset(logo) : null,

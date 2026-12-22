@@ -5,7 +5,7 @@ import { logActivity } from "./activity";
 import { claudeConfigured } from "./ai/anthropic";
 import { writeBrief } from "./ai/brief";
 import { type PlanFormat, contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
-import { renderSlides } from "./design/render";
+import { nextLook, renderSlides } from "./design/render";
 import { type SlideSpec, normalizeSpec } from "./design/spec";
 import { geminiConfigured } from "./ai/gemini";
 import { analyzeImage, analyzeVideo, extractBrand, learnVoice, readPostScreenshot } from "./ai/understand";
@@ -144,6 +144,9 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
           const revising = drawn && (!!options.feedback?.trim() || options.slide != null);
           const designed = await designVisuals({ ...request, current: revising ? (specs as SlideSpec[]) : undefined, feedback: options.feedback, only: options.slide ?? null });
           stage("Drawing the layouts", 0.9);
+          // A revision keeps the post's look; a new design takes the next one in the rotation.
+          const look = (revising && (specs as SlideSpec[])[0]?.look) || nextLook(school.id);
+          for (const spec of designed.specs) spec.look = look;
           if (options.slide != null && drawn) {
             const next = (specs as SlideSpec[]).slice();
             next[options.slide] = designed.specs[0];

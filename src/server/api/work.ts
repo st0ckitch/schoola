@@ -3,8 +3,8 @@ import type { Brief, EventItem, Idea, Platform, Post, School, Visual } from "@/l
 import { BRIEF_DELIVERABLES, CANVASES, type CanvasId } from "@/lib/constants";
 import { logActivity } from "../activity";
 import { contentLanguage, sanitizeVisual } from "../ai/create";
-import { applyEdits, preparePhotos, renderSlide, renderSlides } from "../design/render";
-import { type SlideSpec, normalizeSpec, photosOf } from "../design/spec";
+import { applyEdits, nextLook, preparePhotos, renderSlide, renderSlides } from "../design/render";
+import { LOOKS, type SlideSpec, lookName, normalizeSpec, photosOf } from "../design/spec";
 import { all, find, get, insert, list, remove, update } from "../db";
 import { badRequest, notFound, oneOf, requireString, route } from "../http";
 import { uploadPath } from "../paths";
@@ -343,6 +343,29 @@ route("GET", "posts/:id/render", async (ctx) => {
   const georgian = contentLanguage(post.language, school).primary === "Georgian";
   const html = await renderSlides(specs, { school, georgian, width: canvas.width, height: canvas.height, seed: post.id });
   return { canvas: canvasId, width: canvas.width, height: canvas.height, slides: html.map((markup, idx) => ({ idx, html: markup })) };
+});
+
+/** Draws the post again in the next look (colour tone and photo shape): same words, no new design. */
+route("POST", "posts/:id/restyle", async (ctx) => {
+  const post = find<Post>("posts", ctx.params.id);
+  if (!post) throw notFound("Post not found");
+  if (post.status === "generating") throw badRequest("This post is still being generated");
+  const school = find<School>("schools", post.school_id);
+  if (!school) throw notFound("School not found");
+  const rows = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
+  if (!rows.length || rows.some((row) => !row.spec)) throw badRequest("This visual was not built from layouts. Redesign it first to get new looks.");
+  const specs = rows.map((row) => normalizeSpec(row.spec as Partial<SlideSpec>));
+  const look = nextLook(school.id, specs[0].look ?? LOOKS[0]);
+  for (const spec of specs) spec.look = look;
+  const georgian = contentLanguage(post.language, school).primary === "Georgian";
+  const html = await renderSlides(specs, { school, georgian, width: rows[0].width, height: rows[0].height, seed: post.id });
+  rows.forEach((row, i) => {
+    removeStored(row.export_path);
+    update("visuals", row.id, { html: html[i], spec: specs[i], export_path: null, updated_at: now() });
+  });
+  update("posts", post.id, { updated_at: now() });
+  const fresh = list<Post>("posts", `${POST_SELECT} WHERE p.id = ?`, post.id)[0];
+  return { ...fresh, look: lookName(look), visuals: visualsOf(post.id) };
 });
 
 /** Draws layouts from specs as given, for previews and for checking the layouts themselves. */

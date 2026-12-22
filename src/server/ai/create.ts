@@ -436,6 +436,14 @@ export async function designVisuals(request: DesignRequest): Promise<{ specs: Sl
   const what = request.mediaType === "carousel" ? (request.only != null ? `slide ${request.only + 1} of a ${request.current?.length ?? count}-slide carousel` : `a ${count}-slide carousel`) : request.mediaType === "video" ? "the cover of a reel" : request.mediaType === "story" ? "a story frame" : "a static post";
   const layoutList = LAYOUTS.map((id) => `- ${id}: ${LAYOUT_GUIDE[id].use} Slots: ${LAYOUT_GUIDE[id].slots}${LAYOUT_GUIDE[id].photo === "required" ? " A photo is required." : ""}`).join("\n");
   const playbook = playbookFor(request.mediaType, request.school.id);
+  // The layouts the school's latest posts used, so a new one can differ where another fits as well.
+  const recent = list<{ spec: { layout?: string } | null }>(
+    "visuals",
+    "SELECT v.spec FROM visuals v JOIN posts p ON p.id = v.post_id WHERE p.school_id = ? AND v.idx = 0 AND v.spec IS NOT NULL ORDER BY v.updated_at DESC LIMIT 8",
+    request.school.id,
+  )
+    .map((row) => row.spec?.layout)
+    .filter(Boolean);
 
   let prompt = `Lay out ${what} for ${request.school.name}. For each slide, choose one layout from the school's own post patterns below and fill in its slots. The system draws the layouts in the school's brand (brand-colour canvas, heavy capitals, highlight bars running off the edge, white chips, circular portraits, the logo top left); you decide what goes where, which photo, and how it is cropped. The same design is then exported in every size the networks need (4:5 feed, 9:16 story, 1:1 and 1.91:1), so do not design for one size.
 
@@ -451,7 +459,10 @@ ${layoutList}
 
 PHOTOS (attached above, in this order; refer to them by id)
 ${photoLines.join("\n")}
-Every slide shows one of these photos, except list slides and, optionally, the closing slide. Use a different photo on each slide for as long as they last.
+Every slide shows one of these photos, except list slides and, optionally, the closing, quote and date slides. Use a different photo on each slide for as long as they last.
+
+VARIETY
+The school wants its feed to look varied, not the same post every time. ${recent.length ? `Its latest posts used these layouts, newest first: ${recent.join(", ")}. ` : ""}Choose the layout that serves this post best; where two fit about equally, take the one used less recently. Colour and photo shapes vary on their own.
 ${theme.badges.length ? `\nPARTNER AND PROGRAMME LOGOS (for badge)\n${theme.badges.map((badge) => `- ${badge.id}: ${badge.label}`).join("\n")}\nUse one only when the post is about that programme or partner.\n` : ""}
 ${DESIGN_RULES}
 ${
@@ -484,6 +495,7 @@ Return exactly ${count} slide${count === 1 ? "" : "s"}.`;
     const spec = normalizeSpec(raw);
     // Only photos we actually prepared, and every layout that needs a picture gets one.
     if (spec.photo && !known.has(spec.photo.id)) spec.photo = null;
+    spec.gallery = spec.gallery.filter((use) => known.has(use.id));
     spec.people = spec.people.map((person) => ({ ...person, photo: person.photo && known.has(person.photo.id) ? person.photo : null }));
     for (const id of photosOf(spec)) {
       const at = unused.indexOf(id);
