@@ -87,6 +87,8 @@ export const CLAUDE_MODEL_SUGGESTIONS = [
 ];
 
 export const GEMINI_TEXT_SUGGESTIONS = [
+  { id: "gemini-3.6-flash", label: "Gemini 3.6 Flash (free tier)" },
+  { id: "gemini-3.5-flash", label: "Gemini 3.5 Flash (free tier)" },
   { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen" },
   { id: "gemini-3.8-flash", label: "Gemini 3.8 Flash" },
 ];

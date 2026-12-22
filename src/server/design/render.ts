@@ -63,7 +63,8 @@ export function renderSlide(spec: SlideSpec, options: RenderOptions): string {
     total: options.total,
     seed: hash(`${options.seed ?? ""}:${options.index}:${spec.layout}`),
   });
-  LAYOUT_RENDERERS[spec.layout](canvas, spec);
+  if (spec.cover) LAYOUT_RENDERERS.poster(canvas, { ...spec, layout: "poster", photo: spec.photo ?? spec.gallery[0] ?? spec.people.find((person) => person.photo)?.photo ?? null });
+  else LAYOUT_RENDERERS[spec.layout](canvas, spec);
   return canvas.html();
 }
 

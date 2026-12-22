@@ -544,6 +544,7 @@ function statement(c: Canvas, s: SlideSpec) {
   const t = c.theme;
   const { W, H, u } = c;
   const photo = hasPhoto(c, s.photo) ? s.photo : null;
+  const frame = !!photo || c.photos.size === 0;
   fit(c, (k) => {
     const draws: Draw[] = [];
     draws.push(() => watermark(c, W * 0.38, c.vt - c.vh * 0.04, W * 0.8, 0.07));
@@ -551,10 +552,10 @@ function statement(c: Canvas, s: SlideSpec) {
     y = showLogo(c) ? y + 40 * u * k : c.safeTop + 20 * u;
     const x = c.mx;
     // The photo gives way before the type does.
-    const D = photo ? (c.wide ? c.H * 0.7 : W * (c.kind === "square" ? 0.46 : 0.58)) * Math.max(0.72, k) : 0;
+    const D = frame ? (c.wide ? c.H * 0.7 : W * (c.kind === "square" ? 0.46 : 0.58)) * Math.max(0.72, k) : 0;
     const pcx = c.wide ? W - D / 2 - 50 : W - D * 0.42;
     const pcy = c.wide ? c.H / 2 : c.vb - D * 0.42;
-    const textW = c.wide && photo ? W - D - x - 90 : W - 2 * x;
+    const textW = c.wide && frame ? W - D - x - 90 : W - 2 * x;
     if (s.stat) {
       const style: TextStyle = { ...t.display, weight: 800 };
       const size = Math.min((c.wide ? 260 : c.kind === "square" ? 250 : 320) * u * k, (textW * 0.9 * 320 * u) / Math.max(1, textWidth(s.stat, 320 * u, style)));
@@ -562,7 +563,7 @@ function statement(c: Canvas, s: SlideSpec) {
       draws.push(() => `<div class="ln caps" data-slot="stat" style="position:absolute;left:${px(x - size * 0.04)};top:${px(top)};${fontCss(style, size)}line-height:1;color:${t.soft}">${esc(capsText(s.stat))}</div>`);
       y += size * 0.92;
     }
-    const regionBottom = photo && !c.wide ? pcy - D / 2 - 26 * u : c.safeBottom;
+    const regionBottom = frame && !c.wide ? pcy - D / 2 - 26 * u : c.safeBottom;
     const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (s.stat ? 72 : 88) * u * k, min: 44 * u, maxHeight: regionBottom - y - (s.body ? 100 * u : 0), maxLines: 4 });
     const top = y + 10 * u;
     draws.push(() => headlineHtml(c, head, x, top, textW, { bleed: true }).html);
@@ -573,7 +574,7 @@ function statement(c: Canvas, s: SlideSpec) {
       draws.push(() => paragraphHtml(c, s.body, x, bodyTop, textW * 0.94, { style, max: 34 * u * k, min: 22 * u, maxLines: 4, slot: "body" }).html);
       y = bodyTop + paragraphHeight(s.body, textW * 0.94, { style, max: 34 * u * k, min: 22 * u, maxLines: 4 });
     }
-    if (photo) draws.unshift(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
+    if (frame) draws.unshift(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
     draws.push(() => swipeCue(c));
     return { draws, overflow: y - regionBottom };
   });
@@ -876,17 +877,19 @@ function dateLayout(c: Canvas, s: SlideSpec) {
   const t = c.theme;
   const { W, u } = c;
   const photo = hasPhoto(c, s.photo) ? s.photo : mainPhoto(c, s);
+  const frame = true;
   const day = s.stat || (s.chips.find((chip) => chip.icon === "date")?.text.match(/\d{1,2}/)?.[0] ?? "");
   const chips = s.chips.filter((chip) => !(chip.icon === "date" && !s.stat));
   fit(c, (k) => {
     const draws: Draw[] = [];
-    const D = photo ? (c.wide ? c.H * 0.84 : W * (c.kind === "square" ? 0.42 : 0.52)) : 0;
+    const D = frame ? (c.wide ? c.H * 0.84 : W * (c.kind === "square" ? 0.42 : 0.52)) : 0;
     const pcx = c.wide ? W - D / 2 - 40 : W - D * 0.46;
     const pcy = c.wide ? c.H / 2 : c.vb - D * 0.46;
-    if (photo) draws.push(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
+    draws.push(() => photoFrame(c, photo, { x: pcx - D / 2, y: pcy - D / 2, w: D, h: D }, { shape: c.frame, ring: 14 * u, ringColor: t.circle }));
     let y = logoAndBadge(c, s, c.wide ? 0.18 : 0.28, draws) + 36 * u * k;
     const x = c.mx;
     const textW = c.wide ? pcx - D / 2 - x - 40 : W - 2 * x;
+    void photo;
     // The date in a white block from the edge: the day huge, the month beneath.
     if (day) {
       const style: TextStyle = { ...t.display, weight: 800 };
@@ -903,11 +906,11 @@ function dateLayout(c: Canvas, s: SlideSpec) {
       y += h + 36 * u * k;
     }
     const regionBottom = c.wide ? c.safeBottom - (s.cta ? 70 * u : 0) : pcy - D / 2 - 24 * u;
-    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (c.wide ? 66 : 80) * u * k, min: 40 * u, maxHeight: Math.max(60, (photo && !c.wide ? Math.max(regionBottom, c.vt + c.vh * 0.62) : c.safeBottom) - y - 40 * u), maxLines: 4 });
+    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (c.wide ? 66 : 80) * u * k, min: 40 * u, maxHeight: Math.max(60, (!c.wide ? Math.max(regionBottom, c.vt + c.vh * 0.62) : c.safeBottom) - y - 40 * u), maxLines: 4 });
     const headTop = y;
     draws.push(() => headlineHtml(c, head, x, headTop, textW, { bleed: true }).html);
     y += headlineHeight(head.lines.length, head.size);
-    const circle = photo && !c.wide ? { cx: pcx, cy: pcy, r: D / 2 + 14 * u } : null;
+    const circle = !c.wide ? { cx: pcx, cy: pcy, r: D / 2 + 14 * u } : null;
     const ctaH = s.cta ? ctaHeight(36 * u * k) : 0;
     if (chips.length) {
       const chipStyle: TextStyle = { ...t.display, weight: 700 };
@@ -929,7 +932,10 @@ function dateLayout(c: Canvas, s: SlideSpec) {
 function poster(c: Canvas, s: SlideSpec) {
   const t = c.theme;
   const { W, H, u } = c;
-  const photo = mainPhoto(c, s);
+  const found = mainPhoto(c, s);
+  // As a cover, the photo shows as much of itself as the canvas allows: no zoom, the subject kept in frame.
+  const photo = found && s.cover ? { ...found, zoom: 1 } : found;
+  const cover = !!s.cover;
   fit(c, (k) => {
     const draws: Draw[] = [];
     draws.push(() => photoFrame(c, photo, { x: 0, y: 0, w: W, h: H }));
@@ -944,14 +950,24 @@ function poster(c: Canvas, s: SlideSpec) {
     const ctaH = s.cta ? ctaHeight(36 * u * k) + 22 * u : 0;
     const subStyle: TextStyle = { ...t.display, weight: 500, italic: true };
     const subH = s.subtitle ? paragraphHeight(s.subtitle, textW, { style: subStyle, max: 30 * u * k, min: 20 * u, maxLines: 2, lineHeight: 1.22 }) + 18 * u : 0;
-    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (c.wide ? 72 : 86) * u * k, min: 44 * u, maxHeight: c.vh * 0.34, maxLines: 4 });
+    const head = layoutHeadline(lines(s, ""), t.display, textW, { max: (c.wide ? 72 : cover ? 76 : 86) * u * k, min: 44 * u, maxHeight: c.vh * (cover ? 0.26 : 0.34), maxLines: 4 });
     const headH = headlineHeight(head.lines.length, head.size);
     const padTop = 44 * u * k;
     const panelH = padTop + headH + subH + chipsH + ctaH + (c.kind === "vertical" ? H - c.safeBottom : 48 * u);
     const panelTop = c.wide ? 0 : H - panelH;
     const panelX = c.wide ? 0 : 0;
-    draws.push(() => `<div style="position:absolute;left:${px(panelX)};top:${px(panelTop)};width:${px(panelW)};height:${px(H - panelTop)};background:${t.bg};${c.wide ? `border-top-right-radius:0;` : `border-top-right-radius:${px(c.frame === "rounded" || c.frame === "circle" ? 60 * u : 0)};`}"></div>`);
-    if (c.wide) draws.push(() => `<div style="position:absolute;left:${px(panelW - 1)};top:0;width:${px(80 * u)};height:${px(H)};background:linear-gradient(90deg,${t.bg},${t.bg}00)"></div>`);
+    if (cover) {
+      // A cover keeps the photo in view: the words sit on a gradient that fades up into it.
+      const fade = Math.min(H * 0.35, panelH * 0.9);
+      draws.push(() =>
+        c.wide
+          ? `<div style="position:absolute;left:0;top:0;width:${px(panelW + 120 * u)};height:${px(H)};background:linear-gradient(90deg,${t.bg}f2 ${px(panelW * 0.7)},${t.bg}00)"></div>`
+          : `<div style="position:absolute;left:0;top:${px(panelTop - fade)};width:${px(W)};height:${px(H - panelTop + fade)};background:linear-gradient(180deg,${t.bg}00,${t.bg}d9 ${px(fade)},${t.bg}f2)"></div>`,
+      );
+    } else {
+      draws.push(() => `<div style="position:absolute;left:${px(panelX)};top:${px(panelTop)};width:${px(panelW)};height:${px(H - panelTop)};background:${t.bg};${c.wide ? `border-top-right-radius:0;` : `border-top-right-radius:${px(c.frame === "rounded" || c.frame === "circle" ? 60 * u : 0)};`}"></div>`);
+      if (c.wide) draws.push(() => `<div style="position:absolute;left:${px(panelW - 1)};top:0;width:${px(80 * u)};height:${px(H)};background:linear-gradient(90deg,${t.bg},${t.bg}00)"></div>`);
+    }
     let y = c.wide ? Math.max(c.safeTop + logoBox(c, 0.17).h + 40 * u * k, (H - (headH + subH + chipsH + ctaH)) / 2) : panelTop + padTop;
     const headTop = y;
     draws.push(() => headlineHtml(c, head, x, headTop, textW, { bleed: true }).html);

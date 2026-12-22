@@ -408,6 +408,10 @@ const MIGRATIONS: string[] = [
   ALTER TABLE visuals ADD COLUMN spec TEXT;
   ALTER TABLE events ADD COLUMN sponsored INTEGER NOT NULL DEFAULT 0;
   `,
+  // 7: graphic posts, designed with no photo.
+  `
+  ALTER TABLE posts ADD COLUMN graphic INTEGER NOT NULL DEFAULT 0;
+  `,
 ];
 
 /** Which columns hold JSON and which hold booleans, per table. */
@@ -421,7 +425,7 @@ const SPEC: Record<string, { json?: string[]; bool?: string[] }> = {
   playbooks: { bool: ["enabled"] },
   reference_posts: { json: ["metrics"], bool: ["pinned"] },
   ideas: { json: ["platforms", "media_ids"], bool: ["needs_production"] },
-  posts: { json: ["platforms", "media_ids", "copy", "models"] },
+  posts: { json: ["platforms", "media_ids", "copy", "models"], bool: ["graphic"] },
   visuals: { json: ["spec"] },
   briefs: { json: ["specs", "media_ids", "models"] },
   activity: { json: ["meta"] },

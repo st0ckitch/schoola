@@ -176,7 +176,11 @@ export const LOOKS: Look[] = [
 export const lookName = (look: Look) => `${look.tone === "brand" ? "Brand blue" : look.tone === "light" ? "Light" : "Deep"} · ${look.frame}`;
 export const lookIndex = (look: Look | null | undefined) => (look ? LOOKS.findIndex((item) => item.tone === look.tone && item.frame === look.frame) : -1);
 
-export type SlideSpec = z.infer<typeof SlideSpec> & { look?: Look };
+export type SlideSpec = z.infer<typeof SlideSpec> & {
+  look?: Look;
+  /** Drawn as a full-photo cover: the photo fills the canvas, the words sit over its foot. Keeps the layout to go back to. */
+  cover?: { from: LayoutId };
+};
 
 export const DesignOut = z.object({ slides: z.array(SlideSpec) });
 
@@ -224,6 +228,7 @@ export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): 
     decor: input.decor === "doodles" ? "doodles" : "none",
     note: text(input.note, 240),
     ...(normalizeLook(input.look) ? { look: normalizeLook(input.look) } : {}),
+    ...(input.cover && (LAYOUTS as readonly string[]).includes(input.cover.from) ? { cover: { from: input.cover.from } } : {}),
   };
 }
 

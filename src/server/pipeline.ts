@@ -113,7 +113,9 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
         language: post.language,
         direction: post.direction,
         mediaIds: post.media_ids,
+        graphic: !!post.graphic,
         canvas: canvasId,
+        scheduledOn: post.scheduled_on,
       };
       const specs = existing.map((visual) => (visual.kind === "html" && visual.spec ? normalizeSpec(visual.spec as Partial<SlideSpec>) : null));
       const drawn = specs.length > 0 && specs.every((spec): spec is SlideSpec => !!spec);
@@ -206,6 +208,7 @@ export interface NewPost {
   language?: string | null;
   direction?: string | null;
   media_ids?: string[];
+  graphic?: boolean;
   scheduled_on?: string | null;
   scheduled_time?: string | null;
 }
@@ -223,7 +226,8 @@ export function createPost(input: NewPost, actor: Actor): Post {
     platforms: input.platforms,
     language: input.language ?? null,
     direction: input.direction?.trim() || null,
-    media_ids: input.media_ids ?? [],
+    media_ids: input.graphic ? [] : (input.media_ids ?? []),
+    graphic: !!input.graphic,
     copy: {},
     status: "generating",
     stage: "Queued",

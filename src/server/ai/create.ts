@@ -132,7 +132,7 @@ export async function planIdeas(input: {
 How to decide:
 - The format is chosen by the marketer: every idea in this plan is ${FORMAT_BRIEF[input.format]}. Do not suggest or weigh other formats; shape each idea for this one.
 - One topic, one post. Each event gets exactly one idea. The school posts (and promotes) each piece of content once, so never plan a teaser, a day-of post and a recap for the same event: the story, square and wide versions are made from the same visual. Leave out events that already have an idea or a post (see ALREADY SCHEDULED).
-- Choosing the moment: for something people should attend or sign up for, post early enough to act, usually three to ten days before; for results, celebrations and recaps, on the day or within 48 hours after. Events marked HIGHLIGHT come first; events without the mark get a post only when there is something worth saying.
+- Choosing the moment, from the dates: for something people should attend or sign up for, post early enough to act, usually three to ten days before; for results, celebrations and recaps, on the day or within 48 hours after. An event whose date is already past can only get a recap (past tense: what happened), dated after it; never an invitation. Events marked HIGHLIGHT come first; events without the mark get a post only when there is something worth saying.
 - Every post is built on real pictures of the school. Work from the media actually on file and reference it by id in media_ids; set event_id to the event those pictures come from, also for evergreen ideas. An event with nothing on file yet can still be planned: leave media_ids empty, and the team adds photos (or films the reel) before the post is made.
 - At most ${input.perWeek} posts in any calendar week, counting what is already scheduled. Never two posts on the same day.
 - Only schedule within the range, and never before today. Use the posting times in the house rules; where they say nothing, use weekdays around 12:30 or 19:00.
@@ -172,6 +172,9 @@ ${existing || "(nothing yet)"}`,
 }
 
 // ---- Copy -------------------------------------------------------------------
+
+/** Gemini models on the free tier that write natural Georgian, tried in this order when the chosen one is busy. */
+const GEMINI_COPY_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"];
 
 const platformCopy = z
   .object({
@@ -215,18 +218,41 @@ export interface CopyRequest {
   feedback?: string | null;
 }
 
+/**
+ * Where the post stands in time relative to its event: the copy of a past event looks back on it
+ * and the copy of a coming one invites people to it. Decided from the dates, never guessed.
+ */
+export function timing(event: EventItem | null, postedOn: string | null | undefined, today: string): { when: "before" | "during" | "after" | "unknown"; brief: string } {
+  const posting = postedOn && isISODate(postedOn) ? postedOn : today;
+  const start = event?.starts_on ?? null;
+  const end = event?.ends_on ?? start;
+  if (!event || !start) return { when: "unknown", brief: `The post goes out on ${posting} (${weekdayName(posting)}).` };
+  if (posting < start) {
+    const days = Math.round((Date.parse(start) - Date.parse(posting)) / 86400000);
+    return { when: "before", brief: `The post goes out on ${posting} (${weekdayName(posting)}), ${days} day${days === 1 ? "" : "s"} BEFORE the event (${start}). The event has not happened yet: write an invitation or announcement in the future tense, with the date, time and place and what to do (register, come, apply). Never describe it as if it had taken place.` };
+  }
+  if (end && posting > end) {
+    const days = Math.round((Date.parse(posting) - Date.parse(end)) / 86400000);
+    return { when: "after", brief: `The post goes out on ${posting} (${weekdayName(posting)}), ${days} day${days === 1 ? "" : "s"} AFTER the event (${start}${end !== start ? ` to ${end}` : ""}). The event has already happened: write a recap in the past tense (what took place, who took part, what came of it, thanks). Do not invite people to it, do not give the time as if it were still to come, and do not call for registration.` };
+  }
+  return { when: "during", brief: `The post goes out on ${posting} (${weekdayName(posting)}), while the event is on (${start}${end !== start ? ` to ${end}` : ""}). Write it as happening now (today, this week), in the present tense.` };
+}
+
 function copyPrompt(request: CopyRequest): string {
   const media = mediaByIds(request.mediaIds);
   const playbook = playbookFor(request.mediaType, request.school.id);
   const wanted = request.platforms.map((p) => PLATFORM_LABEL[p]).join(", ");
   const language = contentLanguage(request.language, request.school);
+  const today = todayIn(getSettings().timezone);
+  const when = timing(request.event, request.scheduledOn, today);
   let text = `Write the copy for one social media post for ${request.school.name}.
 
 POST
 - Format: ${MEDIA_TYPE_LABEL[request.mediaType]}
 - Platforms: ${wanted}. Write a separate caption for each of these, adapted to how that platform reads. Return null for platforms not listed.
 - Language: ${languageBrief(language, request.school)}
-${request.scheduledOn ? `- Planned for: ${request.scheduledOn} (${weekdayName(request.scheduledOn)})\n` : ""}
+- Today is ${today} (${weekdayName(today)}). ${when.brief}
+
 SUBJECT
 ${request.event ? eventBrief(request.event.id, { media: false }) : "A general post, not tied to a specific event."}
 `;
@@ -269,14 +295,37 @@ export async function writeCopy(request: CopyRequest): Promise<{ copy: PostCopy;
   const system = roleFor(settings.workspaceName);
   const knowledge = schoolKnowledge(request.school.id);
   const prompt = copyPrompt(request);
-  let out: z.infer<typeof CopyOut>;
-  let model: string;
-  if (copyEngine() === "claude") {
+  let out!: z.infer<typeof CopyOut>;
+  let model!: string;
+  const withClaude = async () => {
     model = settings.models.copyClaude;
     out = await claudeJSON({ task: "copy", system, knowledge, schema: CopyOut, maxTokens: 16000, effort: "medium", messages: [{ role: "user", content: prompt }] });
-  } else {
-    model = geminiModels().copy;
-    out = await geminiJSON({ task: "copy", model, system: `${system}\n\n${knowledge}`, input: prompt, schema: CopyOut, maxTokens: 16000, thinking: "medium" });
+  };
+  if (copyEngine() === "claude") await withClaude();
+  else {
+    // Gemini's free tier turns requests away when a model is busy or its daily quota is spent.
+    // The copy then comes from the next free model, and from Claude when none answers.
+    const chosen = geminiModels().copy;
+    const candidates = [chosen, ...GEMINI_COPY_FALLBACKS.filter((id) => id !== chosen)];
+    let lastError: unknown = null;
+    model = chosen;
+    for (const candidate of candidates) {
+      try {
+        out = await geminiJSON({ task: "copy", model: candidate, system: `${system}\n\n${knowledge}`, input: prompt, schema: CopyOut, maxTokens: 16000, thinking: "medium" });
+        model = candidate;
+        lastError = null;
+        break;
+      } catch (error) {
+        lastError = error;
+        const status = error instanceof AIError ? error.status : undefined;
+        if (!(status === 429 || status === 404 || (status != null && status >= 500))) throw error;
+      }
+    }
+    if (lastError) {
+      if (!claudeConfigured()) throw lastError;
+      console.warn(`[copy] Gemini unavailable (${lastError instanceof Error ? lastError.message : lastError}); writing with Claude instead`);
+      await withClaude();
+    }
   }
   const platforms: PostCopy["platforms"] = {};
   for (const platform of request.platforms) {
@@ -326,7 +375,10 @@ export interface DesignRequest {
   language: string | null;
   direction: string | null;
   mediaIds: string[];
+  /** A graphic post: designed on brand colour, shapes and patterns, with no photo. */
+  graphic?: boolean;
   canvas: CanvasId;
+  scheduledOn?: string | null;
   /** Present for revisions: the current slides and what should change. */
   current?: SlideSpec[];
   feedback?: string | null;
@@ -404,7 +456,7 @@ const DESIGN_RULES = `RULES (the school's own post style, and what performs on I
 - eyebrow: the kind of post in one or two words with a colon (“Webinar:”), only where it helps.
 - subtitle: one short supporting line. body: a sentence only where the layout has room.
 - People: names and roles exactly as in the event details or the photo descriptions; never invent a name, a role, a figure or a quote. When no name is known, leave people out.
-- Real photos only. Choose the photo that shows people and emotion over buildings and empty rooms, and the sharpest one when they compete.
+- Real photos only. Choose the photo that shows people and emotion over buildings and empty rooms, and the sharpest one when they compete. A photo the marketer chose for the post (marked CHOSEN) must appear on the visual: pick a layout that shows it.
 - For every photo used, set focus_x and focus_y on the subject (the centre of the face for a portrait) and zoom: about 1.8–2.6 to fill a circle with one face, 1–1.3 for a group or a scene.
 - cta: only when there is something to do (register, book a visit, follow the link). Two to four words.
 - Text is always set on the brand colour, never over the photo, so it stays readable; the layouts take care of this, so put words only in the slots.`;
@@ -413,7 +465,7 @@ export async function designVisuals(request: DesignRequest): Promise<{ specs: Sl
   const settings = getSettings();
   const count = slideCount(request);
   const hint = [request.title, request.copy.headline, request.idea?.hook, request.idea?.concept, request.direction].filter(Boolean).join(" ");
-  const media = mediaByIds(pickDesignMedia({ ...request, hint }));
+  const media = request.graphic ? [] : mediaByIds(pickDesignMedia({ ...request, hint }));
   const content: Block[] = [];
   const photoLines: string[] = [];
   const photoIds: string[] = [];
@@ -423,18 +475,21 @@ export async function designVisuals(request: DesignRequest): Promise<{ specs: Sl
     const meta = item.analysis_meta;
     const focal = meta?.focal_x != null && meta?.focal_y != null ? ` · main subject at ${Math.round(meta.focal_x)}% across, ${Math.round(meta.focal_y)}% down` : "";
     content.push(textBlock(`PHOTO ${item.id}${item.kind === "video" ? " (still from a video)" : ""}:`), imageBlock(buffer));
-    photoLines.push(`- ${item.id}${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${focal}${item.analysis ? ` · ${clip(item.analysis, 260)}` : ""}`);
+    photoLines.push(`- ${item.id}${request.mediaIds.includes(item.id) ? " · CHOSEN by the marketer" : ""}${item.width && item.height ? ` (${item.width}×${item.height})` : ""}${focal}${item.analysis ? ` · ${clip(item.analysis, 260)}` : ""}`);
     photoIds.push(item.id);
   }
-  // Posts about an event are always built on that event's own pictures.
-  if (request.event && !photoIds.length) throw NO_PHOTOS(request.event);
-  if (!photoIds.length) throw new AIError("There are no photos to build this visual on yet. Press “Choose photos” to upload some or pick them from the photo library.", "claude");
+  // Posts about an event are always built on that event's own pictures, unless they are graphic.
+  if (!request.graphic) {
+    if (request.event && !photoIds.length) throw NO_PHOTOS(request.event);
+    if (!photoIds.length) throw new AIError("There are no photos to build this visual on yet. Press “Choose photos” to upload some or pick them from the photo library, or make it a graphic post.", "claude");
+  }
 
   const language = contentLanguage(request.language, request.school);
   const georgian = language.primary === "Georgian";
   const theme = themeFor(request.school, georgian);
   const what = request.mediaType === "carousel" ? (request.only != null ? `slide ${request.only + 1} of a ${request.current?.length ?? count}-slide carousel` : `a ${count}-slide carousel`) : request.mediaType === "video" ? "the cover of a reel" : request.mediaType === "story" ? "a story frame" : "a static post";
-  const layoutList = LAYOUTS.map((id) => `- ${id}: ${LAYOUT_GUIDE[id].use} Slots: ${LAYOUT_GUIDE[id].slots}${LAYOUT_GUIDE[id].photo === "required" ? " A photo is required." : ""}`).join("\n");
+  const offered = request.graphic ? LAYOUTS.filter((id) => LAYOUT_GUIDE[id].photo !== "required") : LAYOUTS;
+  const layoutList = offered.map((id) => `- ${id}: ${LAYOUT_GUIDE[id].use} Slots: ${LAYOUT_GUIDE[id].slots}${LAYOUT_GUIDE[id].photo === "required" ? " A photo is required." : request.graphic ? " (drawn without a photo: the brand's shapes and patterns take its place)" : ""}`).join("\n");
   const playbook = playbookFor(request.mediaType, request.school.id);
   // The layouts the school's latest posts used, so a new one can differ where another fits as well.
   const recent = list<{ spec: { layout?: string } | null }>(
@@ -453,13 +508,16 @@ Language of everything on the visual: ${language.primary}. Use these words as gi
 
 WHAT IT IS FOR
 ${request.event ? eventBrief(request.event.id, { media: false }) : "A general post, not tied to a specific event."}${request.idea?.concept ? `\nIdea: ${request.idea.concept}` : ""}${request.direction?.trim() ? `\nDirection from the marketer: ${request.direction.trim()}` : ""}
+${timing(request.event, request.scheduledOn, todayIn(settings.timezone)).brief}${request.event && timing(request.event, request.scheduledOn, todayIn(settings.timezone)).when === "after" ? " So: no call to action to register or attend, and the date chip (if any) reads as the date it took place; photo, collage, counter, podium, quote and statement suit a recap." : ""}
 
 LAYOUTS
 ${layoutList}
 
-PHOTOS (attached above, in this order; refer to them by id)
-${photoLines.join("\n")}
-Every slide shows one of these photos, except list slides and, optionally, the closing, quote and date slides. Use a different photo on each slide for as long as they last.
+${
+  request.graphic
+    ? "GRAPHIC POST\nThis post is designed with no photo: set photo to null everywhere and leave people's photos null. The layouts fill the space with the brand's shapes, patterns and doodles. Put the weight on the words, figures, dates and chips."
+    : `PHOTOS (attached above, in this order; refer to them by id)\n${photoLines.join("\n")}\nEvery slide shows one of these photos, except list slides and, optionally, the closing, quote and date slides. Use a different photo on each slide for as long as they last.`
+}
 
 VARIETY
 The school wants its feed to look varied, not the same post every time. ${recent.length ? `Its latest posts used these layouts, newest first: ${recent.join(", ")}. ` : ""}Choose the layout that serves this post best; where two fit about equally, take the one used less recently. Colour and photo shapes vary on their own.
@@ -493,6 +551,12 @@ Return exactly ${count} slide${count === 1 ? "" : "s"}.`;
   const unused = [...photoIds];
   const specs = result.slides.slice(0, count).map((raw) => {
     const spec = normalizeSpec(raw);
+    if (request.graphic) {
+      spec.photo = null;
+      spec.gallery = [];
+      spec.people = spec.people.map((person) => ({ ...person, photo: null }));
+      if (LAYOUT_GUIDE[spec.layout].photo === "required") spec.layout = spec.layout === "collage" || spec.layout === "poster" || spec.layout === "ribbon" ? "statement" : spec.layout === "podium" || spec.layout === "speaker" ? "list" : "announcement";
+    }
     // Only photos we actually prepared, and every layout that needs a picture gets one.
     if (spec.photo && !known.has(spec.photo.id)) spec.photo = null;
     spec.gallery = spec.gallery.filter((use) => known.has(use.id));
@@ -504,9 +568,15 @@ Return exactly ${count} slide${count === 1 ? "" : "s"}.`;
     if (spec.badge && !theme.badges.some((badge) => badge.id === spec.badge)) spec.badge = "";
     return spec;
   });
+  // Photos the marketer chose are always on the visual: the first slide without one gets the
+  // first of them (a layout with an optional photo then shows it), and so on while they last.
+  const chosen = request.graphic ? [] : request.mediaIds.filter((id) => known.has(id));
+  const unplaced = chosen.filter((id) => !specs.some((spec) => photosOf(spec).includes(id)));
   for (const spec of specs) {
-    if (LAYOUT_GUIDE[spec.layout].photo === "required" && !photosOf(spec).length) {
-      const id = unused.shift() ?? photoIds[0];
+    if (request.graphic) break;
+    const needs = LAYOUT_GUIDE[spec.layout].photo === "required" || (LAYOUT_GUIDE[spec.layout].photo === "optional" && unplaced.length > 0);
+    if (needs && !photosOf(spec).length) {
+      const id = unplaced.shift() ?? unused.shift() ?? photoIds[0];
       const meta = media.find((item) => item.id === id)?.analysis_meta;
       spec.photo = { id, focus_x: meta?.focal_x ?? 50, focus_y: meta?.focal_y ?? 40, zoom: 1 };
     }

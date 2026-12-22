@@ -31,6 +31,8 @@ export interface Theme {
   symbol: ThemeAsset | null;
   /** Logos other than the school's own (programmes, partners), usable as a corner badge. */
   badges: ThemeAsset[];
+  /** The brand's own decorative patterns, used where a photo would otherwise go. */
+  patterns: ThemeAsset[];
   georgian: boolean;
   display: TextStyle;
   text: TextStyle;
@@ -133,6 +135,7 @@ export function themeFor(school: School, georgian: boolean, tone: Tone = "brand"
   const colourWords = (asset: Asset) => describe(asset).replace(/for [^·|]+/g, "");
   const symbol = darkBg ? (symbols.find((asset) => /white/.test(colourWords(asset))) ?? byDark(symbols)) : (symbols.find((asset) => !/white/.test(colourWords(asset))) ?? byDark(symbols));
   const badges = assets.filter((asset) => !marks.includes(asset));
+  const patterns = list<Asset>("assets", "SELECT * FROM assets WHERE school_id = ? AND kind = 'pattern' ORDER BY sort, created_at, id", school.id);
 
   // Georgian is set in FiraGO capitals, as on the school's own posts; Latin text in English posts
   // uses a geometric sans (Montserrat) when the brand face is FiraGO, whose Latin is narrower.
@@ -154,6 +157,7 @@ export function themeFor(school: School, georgian: boolean, tone: Tone = "brand"
     logo: logo ? themeAsset(logo) : null,
     symbol: symbol ? themeAsset(symbol) : null,
     badges: badges.map(themeAsset),
+    patterns: patterns.map(themeAsset),
     georgian,
     display: { stack: unique, weight: 800, caps: true },
     text: { stack: unique, weight: 600 },

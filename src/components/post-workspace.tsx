@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, FileArchive, ImagePlus, Images, LoaderCircle, Palette, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, Expand, FileArchive, ImagePlus, Images, LoaderCircle, Palette, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -242,6 +242,21 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     if (done) toast.success(`Downloaded ${Object.keys(CANVASES).length} sizes${visuals.length > 1 ? ` of ${visuals.length} slides` : ""}`);
   };
 
+  const covered = !!(visual?.spec as { cover?: unknown } | null)?.cover;
+  const hasPhotoOnVisual = (() => {
+    const spec = visual?.spec as { photo?: unknown; gallery?: unknown[]; people?: { photo?: unknown }[] } | null;
+    return !!spec && (!!spec.photo || !!spec.gallery?.length || !!spec.people?.some((person) => person.photo));
+  })();
+  const toggleCover = async () => {
+    setRestyling(true);
+    const next = await attempt(() => api<Post & { cover: boolean }>(`posts/${post.id}/cover`, { body: visuals.length > 1 ? { slide: index } : {} }));
+    setRestyling(false);
+    if (!next) return;
+    void mutate(next, { revalidate: false });
+    void refresh("posts");
+    toast.success(next.cover ? "The photo now fills the visual" : "Back to the layout");
+  };
+
   const restyle = async () => {
     setRestyling(true);
     const next = await attempt(() => api<Post & { look: string }>(`posts/${post.id}/restyle`, { body: {} }));
@@ -403,6 +418,13 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                   {visual.width} × {visual.height}
                 </span>
                 <div className="ml-auto flex flex-wrap items-center justify-end gap-1.5">
+                  {resizable && (hasPhotoOnVisual || covered) ? (
+                    <Tooltip label={covered ? "Back to the layout this visual had" : "Show the whole photo: it fills the visual and the words go over it"}>
+                      <Button size="sm" icon={covered ? <Undo2 /> : <Expand />} loading={restyling} disabled={generating || editing} onClick={toggleCover}>
+                        {covered ? "Back to layout" : "Show more photo"}
+                      </Button>
+                    </Tooltip>
+                  ) : null}
                   {resizable ? (
                     <Tooltip label="Same words and photos in another colour tone and photo shape. Press again for the next one.">
                       <Button size="sm" icon={<Palette />} loading={restyling} disabled={generating || editing} onClick={restyle}>

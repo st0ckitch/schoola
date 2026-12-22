@@ -330,6 +330,8 @@ export interface Post {
   language: string | null;
   direction: string | null;
   media_ids: string[];
+  /** Designed with no photo: brand colour, shapes and patterns only. */
+  graphic: boolean;
   copy: PostCopy;
   status: PostStatus;
   stage: string | null;

@@ -368,8 +368,30 @@ export function shapeRadius(shape: FrameShape, w: number, h: number, u: number):
   return "0";
 }
 
+/**
+ * What a frame shows when there is no photo: the brand's own pattern (its tiles of circles,
+ * stars and arches) clipped to the same shape, or, without one, the soft colour with doodles.
+ */
+export function patternFrame(c: Canvas, rect: Rect, shape: FrameShape = "rect", opts: { ring?: number; ringColor?: string } = {}): string {
+  const radius = shapeRadius(shape, rect.w, rect.h, c.u);
+  c.taken.push(rect);
+  const ring = opts.ring ? `<div style="position:absolute;left:${px(rect.x - opts.ring)};top:${px(rect.y - opts.ring)};width:${px(rect.w + opts.ring * 2)};height:${px(rect.h + opts.ring * 2)};border-radius:${shapeRadius(shape, rect.w + opts.ring * 2, rect.h + opts.ring * 2, c.u)};background:${opts.ringColor ?? c.theme.circle}"></div>` : "";
+  const pattern = c.theme.patterns[Math.floor(c.rand() * c.theme.patterns.length)];
+  let inner: string;
+  if (pattern) {
+    // The pattern covers the whole frame, shown a little larger than it so its tiles read big.
+    const scale = Math.max(rect.w / pattern.ratio, rect.h) * 1.15;
+    const tileH = scale;
+    const tileW = scale * pattern.ratio;
+    inner = `<img src="${pattern.url}" alt="" style="position:absolute;left:${px((rect.w - tileW) / 2)};top:${px((rect.h - tileH) / 2)};width:${px(tileW)};height:${px(tileH)}">`;
+  } else {
+    inner = doodles(c, { x: 0, y: 0, w: rect.w, h: rect.h }, Math.max(3, Math.round((rect.w * rect.h) / (160 * c.u * 160 * c.u))), ["star", "sparkle", "flower", "cloud", "sun", "heart", "book", "bulb"]);
+  }
+  return `${ring}<div style="position:absolute;left:${px(rect.x)};top:${px(rect.y)};width:${px(rect.w)};height:${px(rect.h)};overflow:hidden;border-radius:${radius};background:${c.theme.circle}">${inner}</div>`;
+}
+
 export function photoFrame(c: Canvas, use: PhotoUse | null, rect: Rect, opts: { shape?: FrameShape; ring?: number; ringColor?: string } = {}): string {
-  if (!use || !c.photos.has(use.id)) return "";
+  if (!use || !c.photos.has(use.id)) return patternFrame(c, rect, opts.shape ?? "rect", opts);
   const shape = opts.shape ?? "rect";
   const radius = shapeRadius(shape, rect.w, rect.h, c.u);
   c.taken.push(rect);

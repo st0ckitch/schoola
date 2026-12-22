@@ -234,6 +234,7 @@ route("POST", "posts", async (ctx) => {
       language: languageOrNull(body.language),
       direction: typeof body.direction === "string" ? body.direction.slice(0, 4000) : null,
       media_ids: idList(body.media_ids),
+      graphic: !!body.graphic,
       scheduled_on: isISODate(body.scheduled_on) ? body.scheduled_on : null,
       scheduled_time: timeOrNull(body.scheduled_time),
     },
@@ -259,6 +260,7 @@ route("PATCH", "posts/:id", async (ctx) => {
   if ("scheduled_on" in body) patch.scheduled_on = isISODate(body.scheduled_on) ? body.scheduled_on : null;
   if ("scheduled_time" in body) patch.scheduled_time = timeOrNull(body.scheduled_time);
   if ("media_ids" in body) patch.media_ids = idList(body.media_ids);
+  if ("graphic" in body) patch.graphic = !!body.graphic;
   update("posts", post.id, { ...patch, updated_at: now() });
   if (patch.status && patch.status !== post.status) {
     logActivity({ user: ctx.user, school_id: post.school_id, type: `post.${patch.status}`, entity: "post", entity_id: post.id, title: `Marked “${post.title}” as ${patch.status}` });
@@ -366,6 +368,45 @@ route("POST", "posts/:id/restyle", async (ctx) => {
   update("posts", post.id, { updated_at: now() });
   const fresh = list<Post>("posts", `${POST_SELECT} WHERE p.id = ?`, post.id)[0];
   return { ...fresh, look: lookName(look), visuals: visualsOf(post.id) };
+});
+
+/**
+ * Shows more of the photo: the post is drawn again as a full-photo cover, the words over the foot
+ * of the picture; calling it again goes back to the layout it had.
+ */
+route("POST", "posts/:id/cover", async (ctx) => {
+  const post = find<Post>("posts", ctx.params.id);
+  if (!post) throw notFound("Post not found");
+  if (post.status === "generating") throw badRequest("This post is still being generated");
+  const school = find<School>("schools", post.school_id);
+  if (!school) throw notFound("School not found");
+  const rows = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
+  if (!rows.length || rows.some((row) => !row.spec)) throw badRequest("This visual was not built from layouts. Redesign it first.");
+  const specs = rows.map((row) => normalizeSpec(row.spec as Partial<SlideSpec>));
+  const body = await ctx.json().catch(() => ({}));
+  const only = Number.isInteger(body.slide) ? (body.slide as number) : null;
+  let changed = 0;
+  specs.forEach((spec, i) => {
+    if (only != null && i !== only) return;
+    if (spec.cover) {
+      spec.layout = spec.cover.from;
+      delete spec.cover;
+      changed++;
+    } else if (photosOf(spec).length) {
+      spec.cover = { from: spec.layout };
+      changed++;
+    }
+  });
+  if (!changed) throw badRequest("This visual has no photo to show more of. Choose a photo first.");
+  const georgian = contentLanguage(post.language, school).primary === "Georgian";
+  const html = await renderSlides(specs, { school, georgian, width: rows[0].width, height: rows[0].height, seed: post.id });
+  rows.forEach((row, i) => {
+    removeStored(row.export_path);
+    update("visuals", row.id, { html: html[i], spec: specs[i], export_path: null, updated_at: now() });
+  });
+  update("posts", post.id, { updated_at: now() });
+  const fresh = list<Post>("posts", `${POST_SELECT} WHERE p.id = ?`, post.id)[0];
+  return { ...fresh, cover: !!specs[only ?? 0]?.cover, visuals: visualsOf(post.id) };
 });
 
 /** Draws layouts from specs as given, for previews and for checking the layouts themselves. */

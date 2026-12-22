@@ -17,7 +17,7 @@ export const DEFAULT_SETTINGS: AppSettings = {
     vision: "claude-opus-5-5",
     extract: "claude-opus-5-5",
     copyProvider: "gemini",
-    copyGemini: "gemini-4-hydrogen",
+    copyGemini: "gemini-3.6-flash",
     copyClaude: "claude-opus-5-5",
     video: "gemini-4-hydrogen",
     visualEngine: "claude",

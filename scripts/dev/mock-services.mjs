@@ -57,9 +57,10 @@ const sessions = new Map();
 // Flip with /control?quota=1 to behave like a service account writing into a My Drive folder.
 // calendardenied=1: the calendar is not shared with the connection; calendaroff=1: the Calendar
 // API is not enabled; nocalendar=1: the person unticks Calendar on Google's sign-in page.
-const control = { quota: false, readonly: false, calendardenied: false, calendaroff: false, nocalendar: false };
+const control = { quota: false, readonly: false, calendardenied: false, calendaroff: false, nocalendar: false, geminibusy: false };
 /** How many times each kind of Claude task was asked for, read at /stats by the tests. */
 const stats = { design: 0, plan: 0, copy: 0 };
+let lastPrompt = "";
 const newId = () => `w${crypto.randomBytes(13).toString("hex")}`;
 function addWritten(node) {
   written.set(node.id, node);
@@ -600,9 +601,12 @@ function designSpecs(text) {
     });
     return { slides: out };
   }
-  const single = chips.length
-    ? { ...blank, layout: "announcement", eyebrow: "", headline: lines(headline), subtitle: sub, chips: chips.slice(0, 3), photo: photo(0, 1.2), cta, note: "Event announcement: date and place on white chips, photo in the circle" }
-    : { ...blank, layout: "photo", headline: lines(headline), body: sub, photo: photo(0), note: "One strong photo with the headline above it" };
+  const graphic = /GRAPHIC POST/.test(text);
+  const single = graphic
+    ? { ...blank, layout: chips.length ? "date" : "statement", stat: chips.length ? (chips[0].text.match(/\d{1,2}/)?.[0] ?? "") : "01", eyebrow: chips.length ? chips[0].text.replace(/^\d+\s*/, "") : "", headline: lines(headline), subtitle: sub, body: sub, chips: chips.slice(1, 3), cta, note: "Graphic post: the date block and the brand pattern, no photo" }
+    : chips.length
+      ? { ...blank, layout: "announcement", eyebrow: "", headline: lines(headline), subtitle: sub, chips: chips.slice(0, 3), photo: photo(0, 1.2), cta, note: "Event announcement: date and place on white chips, photo in the circle" }
+      : { ...blank, layout: "photo", headline: lines(headline), body: sub, photo: photo(0), note: "One strong photo with the headline above it" };
   return { slides: Array.from({ length: count }, () => single) };
 }
 
@@ -720,7 +724,7 @@ function answerClaude(body) {
     if (props.suggest_highlight) return JSON.stringify(eventInfo(user));
     if (props.focal_x) return JSON.stringify(imageInfo(user));
     if (props.heading_font) return JSON.stringify(brandInfo(user));
-    if (props.instagram) return stats.copy++, JSON.stringify(copy(user));
+    if (props.instagram) return stats.copy++, (lastPrompt = user), JSON.stringify(copy(user));
     if (props.is_post) return JSON.stringify(screenshot(body));
     if (props.issued_on) return JSON.stringify(listedEvents());
     if (props.sorted) return JSON.stringify(sortedEntries(user));
@@ -970,6 +974,12 @@ async function handleGemini(req, res, url) {
       content = [{ type: "image", mime_type: "image/png", data: (await sharp(Buffer.from(svg)).png().toBuffer()).toString("base64") }];
     } else {
       const props = body.response_format?.schema?.properties ?? {};
+      if (props.instagram) {
+        stats.copy++;
+        lastPrompt = input;
+        // /control?geminibusy=1 makes every Gemini text model answer "high demand", like the free tier does.
+        if (control.geminibusy) return json(res, 503, { error: { code: 503, message: `${body.model} is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.`, status: "UNAVAILABLE" } });
+      }
       const text = props.scenes ? JSON.stringify(videoInfo(input)) : props.instagram ? JSON.stringify(copy(input)) : "{}";
       content = [{ type: "text", text }];
     }
@@ -1006,6 +1016,7 @@ http
         return res.end();
       }
       if (url.pathname === "/stats") return json(res, 200, stats);
+      if (url.pathname === "/last-prompt") { res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8" }); return res.end(lastPrompt); }
       if (url.pathname === "/control") {
         for (const key of Object.keys(control)) if (url.searchParams.has(key)) control[key] = url.searchParams.get(key) === "1";
         // Changes to the pretend calendars: feeddrop=Name, feedrename=Old|New, feedclosed=1, issue=2, feedreset=1.

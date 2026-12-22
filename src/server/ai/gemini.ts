@@ -17,21 +17,31 @@ function client(): GoogleGenAI {
   return new GoogleGenAI({ apiKey, ...(baseUrl ? { httpOptions: { baseUrl } } : {}) });
 }
 
+/** The HTTP status of a failed request, whatever class the client gave the error. */
+function statusOf(error: unknown): number | null {
+  if (error instanceof ApiError) return error.status;
+  const value = error && typeof error === "object" ? (error as { status?: unknown; code?: unknown }) : null;
+  const status = typeof value?.status === "number" ? value.status : typeof value?.code === "number" ? value.code : null;
+  return status && status >= 100 && status < 600 ? status : null;
+}
+
 function translate(error: unknown, model: string): Error {
   if (error instanceof AIError) return error;
-  if (error instanceof ApiError) {
-    if (error.status === 400 && /API key/i.test(error.message)) {
+  const status = statusOf(error);
+  if (status != null && error instanceof Error) {
+    const message = error.message;
+    if (status === 400 && /API key/i.test(message)) {
       return new AIError("The Gemini API key was rejected. Check it in Settings → AI models.", "gemini", 400);
     }
-    if (error.status === 401 || error.status === 403) {
-      return new AIError("The Gemini API key was rejected or lacks access to this model. Check it in Settings → AI models.", "gemini", error.status);
+    if (status === 401 || status === 403) {
+      return new AIError("The Gemini API key was rejected or lacks access to this model. Check it in Settings → AI models.", "gemini", status);
     }
-    if (error.status === 404) {
+    if (status === 404) {
       return new AIError(`The model "${model}" was not found for this Gemini key. Pick another model in Settings → AI models.`, "gemini", 404);
     }
-    if (error.status === 429) return new AIError("Gemini is rate limited or out of quota right now. Try again in a minute.", "gemini", 429);
-    if (error.status >= 500) return new AIError("Gemini is temporarily unavailable. Try again shortly.", "gemini", error.status);
-    return new AIError(`Gemini could not process this request: ${error.message}`, "gemini", error.status);
+    if (status === 429) return new AIError("Gemini is rate limited or out of quota right now. Try again in a minute.", "gemini", 429);
+    if (status >= 500) return new AIError(`Gemini is temporarily unavailable (${model}: ${message.split("\n")[0].slice(0, 120)}). Try again shortly.`, "gemini", status);
+    return new AIError(`Gemini could not process this request: ${message}`, "gemini", status);
   }
   if (error instanceof TypeError) return new AIError("Could not reach the Gemini API. Check the server's internet connection and try again.", "gemini");
   return error instanceof Error ? error : new Error(String(error));
@@ -64,7 +74,7 @@ export async function geminiJSON<S extends z.ZodType>(request: GeminiRequest & {
     } catch (error) {
       // Gemini enforces only a subset of JSON Schema. If it turns this schema down, describe the
       // shape in the prompt instead; the answer is validated below either way.
-      if (!(error instanceof ApiError) || error.status !== 400 || /API key/i.test(error.message)) throw error;
+      if (statusOf(error) !== 400 || !(error instanceof Error) || /API key/i.test(error.message)) throw error;
       const shape = `Return one JSON object that matches this JSON Schema exactly, and nothing else:\n${JSON.stringify(schema)}`;
       const input: GeminiInput[] = typeof request.input === "string" ? [{ type: "text", text: `${request.input}\n\n${shape}` }] : [...request.input, { type: "text", text: shape }];
       interaction = await ai.interactions.create({ ...base, input, response_format: { type: "text", mime_type: "application/json" } });

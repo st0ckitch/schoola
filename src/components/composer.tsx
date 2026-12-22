@@ -47,6 +47,7 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
       language: "",
       direction: "",
       media_ids: [] as string[],
+      graphic: false,
       scheduled_on: "",
       scheduled_time: "",
     }),
@@ -77,7 +78,7 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
   const visualReady = boot.settings.models.visualEngine === "gemini" ? boot.providers.gemini.set : boot.providers.claude.set;
   const event = events?.find((item) => item.id === form.event_id);
   // Visuals are always built on real pictures: an event without any needs some chosen first.
-  const noPhotos = form.mode === "full" && !!event && !(event.images || event.videos) && !form.media_ids.length;
+  const noPhotos = form.mode === "full" && !form.graphic && form.media_type !== "video" && !!event && !(event.images || event.videos) && !form.media_ids.length;
   const maxPhotos = form.media_type === "carousel" ? 8 : 4;
   const blocked = !copyReady || (form.mode === "full" && !visualReady) || noPhotos;
 
@@ -162,15 +163,30 @@ export function Composer({ open, eventId, onClose, onCreated }: Props) {
         <Field label="Direction" hint="optional">
           <Textarea rows={3} value={form.direction} onChange={(event) => setForm({ ...form, direction: event.target.value })} placeholder="What should this post do? Anything it must mention, the angle you want, who it is for." />
         </Field>
-        <Field label="Photos to use" hint={form.event_id ? "optional: the brain picks the event's best ones otherwise" : "optional: the brain picks fitting ones from the photo library otherwise"}>
-          {form.event_id ? <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} max={maxPhotos} /> : null}
-          <div className="mt-2 flex flex-wrap items-center gap-2">
-            <Button size="sm" icon={<Images />} disabled={!form.school_id} onClick={() => setChoosing(true)}>
-              Upload or choose photos
-            </Button>
-            {!form.event_id && form.media_ids.length ? <span className="text-[12.5px] text-muted">{form.media_ids.length} chosen</span> : null}
-          </div>
-        </Field>
+        {form.media_type !== "video" ? (
+          <Field label="Visual" hint={form.graphic ? "brand colour, shapes and the school's patterns; no photo" : "built on real photos"}>
+            <Segmented
+              className="w-full"
+              value={form.graphic ? "graphic" : "photo"}
+              onChange={(value) => setForm({ ...form, graphic: value === "graphic", media_ids: value === "graphic" ? [] : form.media_ids })}
+              options={[
+                { value: "photo", label: "With photos" },
+                { value: "graphic", label: "Graphic (no photo)" },
+              ]}
+            />
+          </Field>
+        ) : null}
+        {!form.graphic || form.media_type === "video" ? (
+          <Field label="Photos to use" hint={form.event_id ? "optional: the brain picks the event's best ones otherwise" : "optional: the brain picks fitting ones from the photo library otherwise"}>
+            {form.event_id ? <MediaPicker eventId={form.event_id} value={form.media_ids} onChange={(media_ids) => setForm({ ...form, media_ids })} prefer={form.media_type === "video" ? "video" : "image"} max={maxPhotos} /> : null}
+            <div className="mt-2 flex flex-wrap items-center gap-2">
+              <Button size="sm" icon={<Images />} disabled={!form.school_id} onClick={() => setChoosing(true)}>
+                Upload or choose photos
+              </Button>
+              {!form.event_id && form.media_ids.length ? <span className="text-[12.5px] text-muted">{form.media_ids.length} chosen</span> : null}
+            </div>
+          </Field>
+        ) : null}
         <div className="grid gap-4 sm:grid-cols-3">
           <Field label="Working title" hint="optional" className="sm:col-span-1">
             <Input value={form.title} onChange={(event) => setForm({ ...form, title: event.target.value })} placeholder="The brain names it" />
