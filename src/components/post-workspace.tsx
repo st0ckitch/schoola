@@ -1,6 +1,6 @@
 "use client";
 
-import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, Expand, FileArchive, ImagePlus, Images, LoaderCircle, Palette, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
+import { Check, CheckCheck, Clapperboard, Copy, Download, Ellipsis, Expand, Eye, FileArchive, ImagePlus, Images, Languages, LoaderCircle, Palette, PenLine, RefreshCw, Ruler, Sparkles, Trash2, Undo2, WandSparkles } from "lucide-react";
 import { useRouter } from "next/navigation";
 import * as React from "react";
 import { toast } from "sonner";
@@ -13,6 +13,7 @@ import { plural, shortDate, timeAgo } from "@/lib/format";
 import { FormatPill, PlatformIcon, SchoolTag, StatusPill } from "./brand";
 import { useVisualFonts } from "./composer";
 import { PhotoChooser } from "./photo-chooser";
+import { PostPreview } from "./post-preview";
 import { useApp, useRefresh } from "./providers";
 import { Button, Confirm, Field, Input, Menu, MenuItem, MenuSeparator, Notice, Pill, Select, Textarea, Tooltip } from "./ui";
 import { VisualFrame, type VisualFrameHandle, htmlToPng } from "./visual-frame";
@@ -78,7 +79,7 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   const [title, setTitle] = React.useState("");
   const [saved, setSaved] = React.useState<"idle" | "saving" | "saved">("idle");
   const dirty = React.useRef(false);
-  const [platform, setPlatform] = React.useState<Platform>("instagram");
+  const [previewing, setPreviewing] = React.useState(false);
   const [selected, setSelected] = React.useState(0);
   const [feedback, setFeedback] = React.useState("");
   const [onlySlide, setOnlySlide] = React.useState(false);
@@ -113,10 +114,6 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   }, [postId]);
 
   React.useEffect(() => {
-    if (post && !post.platforms.includes(platform)) setPlatform(post.platforms[0] ?? "instagram");
-  }, [post, platform]);
-
-  React.useEffect(() => {
     if (!post) return;
     if (wasGenerating.current && post.status !== "generating") void refresh("posts", "ideas", "overview", "activity");
     wasGenerating.current = post.status === "generating";
@@ -146,9 +143,12 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   const index = Math.min(selected, Math.max(0, visuals.length - 1));
   const visual = visuals[index];
   const generating = post.status === "generating";
-  const platformCopy = copy.platforms?.[platform];
-  const limit = PLATFORMS.find((item) => item.id === platform)?.limit ?? 2200;
+  // One caption for every network: shown once, saved under each of them.
+  const platformCopy = post.platforms.map((item) => copy.platforms?.[item]).find(Boolean) ?? (copy.platforms ? Object.values(copy.platforms)[0] : undefined);
+  const limit = Math.min(...post.platforms.map((item) => PLATFORMS.find((p) => p.id === item)?.limit ?? 2200));
+  const strictest = PLATFORM_LABEL[post.platforms.find((item) => (PLATFORMS.find((p) => p.id === item)?.limit ?? 2200) === limit) ?? post.platforms[0] ?? "instagram"];
   const captionLength = (platformCopy?.caption.length ?? 0) + (platformCopy?.hashtags.length ? platformCopy.hashtags.join(" ").length + 2 : 0);
+  const translation = copy.translation ?? null;
   const canvas = canvasOf(visual);
 
   const edit = (changes: Partial<PostCopy>) => {
@@ -156,8 +156,9 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     setCopy((current) => ({ ...current, ...changes }));
   };
   const editPlatform = (changes: Partial<{ caption: string; hashtags: string[] }>) => {
-    const base = copy.platforms?.[platform] ?? { caption: "", hashtags: [] };
-    edit({ platforms: { ...copy.platforms, [platform]: { ...base, ...changes } } });
+    const base = platformCopy ?? { caption: "", hashtags: [] };
+    const next = { ...base, ...changes };
+    edit({ platforms: Object.fromEntries(post.platforms.map((item) => [item, next])), translation: changes.caption != null ? null : copy.translation });
   };
 
   const run = async (body: Record<string, unknown>) => {
@@ -273,7 +274,7 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
     if (!visual || !html || html === visual.html) return;
     const updated = await attempt(() => api<Visual>(`visuals/${visual.id}`, { method: "PATCH", body: { html } }));
     if (updated) {
-      toast.success("Text changes saved");
+      toast.success("Changes saved");
       void mutate();
     }
   };
@@ -290,6 +291,7 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
   };
 
   const fullCaption = platformCopy ? `${platformCopy.caption}${platformCopy.hashtags.length ? `\n\n${platformCopy.hashtags.join(" ")}` : ""}` : "";
+  const translatedCaption = translation ? `${translation.caption}${platformCopy?.hashtags.length ? `\n\n${platformCopy.hashtags.join(" ")}` : ""}` : "";
   const copyModel = post.models?.copy;
   const visualModel = post.models?.visual;
 
@@ -443,9 +445,9 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                         Done editing
                       </Button>
                     ) : (
-                      <Tooltip label="Click into the visual and retype its text">
+                      <Tooltip label="Click into the visual to retype its text; drag a photo to move it, scroll on it to zoom">
                         <Button size="sm" icon={<PenLine />} disabled={generating} onClick={() => setEditing(true)}>
-                          Edit text
+                          Edit
                         </Button>
                       </Tooltip>
                     )
@@ -566,18 +568,25 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
             </div>
           ) : (
             <div className="space-y-5 p-5">
-              <div className="flex gap-1.5">
-                {post.platforms.map((item) => (
-                  <button key={item} onClick={() => { setPlatform(item); setRewrite(null); }} aria-pressed={item === platform} className={cn("inline-flex h-9 flex-1 items-center justify-center gap-2 rounded-full text-[13px] font-medium transition-colors", item === platform ? "bg-ink text-white" : "bg-ink/[0.04] text-muted hover:text-ink")}>
-                    <PlatformIcon platform={item} className="size-[15px]" />
-                    {PLATFORM_LABEL[item]}
-                  </button>
-                ))}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 text-[13px] text-muted">
+                  <span className="font-medium text-ink">Caption</span>
+                  <span>·</span>
+                  <span className="flex items-center gap-1">
+                    {post.platforms.map((item) => (
+                      <PlatformIcon key={item} platform={item} className="size-[14px]" />
+                    ))}
+                  </span>
+                  <span>the same on every network</span>
+                </div>
+                <Button size="sm" icon={<Eye />} disabled={!platformCopy} onClick={() => setPreviewing(true)}>
+                  Preview
+                </Button>
               </div>
 
               {platformCopy ? (
                 <div>
-                  <Textarea autoGrow value={platformCopy.caption} disabled={generating} onChange={(event) => editPlatform({ caption: event.target.value })} aria-label={`${PLATFORM_LABEL[platform]} caption`} className="min-h-[150px] text-[14px]" />
+                  <Textarea autoGrow value={platformCopy.caption} disabled={generating} onChange={(event) => editPlatform({ caption: event.target.value })} aria-label="Caption" className="min-h-[150px] text-[14px]" />
                   <Textarea
                     autoGrow
                     rows={1}
@@ -589,14 +598,16 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                     className="mt-2 min-h-[40px] text-[13.5px] text-violet-ink"
                   />
                   <div className="mt-2.5 flex items-center justify-between gap-2">
-                    <span className={cn("text-[12px] tabular-nums", captionLength > limit ? "font-medium text-rose-ink" : "text-faint")}>
-                      {captionLength.toLocaleString()} / {limit.toLocaleString()}
-                    </span>
+                    <Tooltip label={`${strictest} allows ${limit.toLocaleString()} characters, the least of the networks chosen`}>
+                      <span className={cn("text-[12px] tabular-nums", captionLength > limit ? "font-medium text-rose-ink" : "text-faint")}>
+                        {captionLength.toLocaleString()} / {limit.toLocaleString()}
+                      </span>
+                    </Tooltip>
                     <div className="flex gap-1.5">
                       <Button size="sm" variant="ghost" icon={<RefreshCw />} disabled={generating} onClick={() => setRewrite(rewrite === null ? "" : null)}>
                         Rewrite
                       </Button>
-                      <Button size="sm" icon={<Copy />} onClick={() => copyText(fullCaption, `${PLATFORM_LABEL[platform]} caption copied`)}>
+                      <Button size="sm" icon={<Copy />} onClick={() => copyText(fullCaption, "Caption copied")}>
                         Copy
                       </Button>
                     </div>
@@ -605,27 +616,54 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                     <form
                       onSubmit={(event) => {
                         event.preventDefault();
-                        void run({ target: "copy", platform, feedback: rewrite || "Write a fresh alternative with a different opening line." });
+                        void run({ target: "copy", feedback: rewrite || "Write a fresh alternative with a different opening line." });
                         setRewrite(null);
                       }}
                       className="mt-2.5 space-y-2 rounded-2xl bg-wash p-3"
                     >
                       <Input data-autofocus autoFocus value={rewrite} onChange={(event) => setRewrite(event.target.value)} placeholder="What should change? Shorter, warmer, mention the time… or leave empty for a fresh take" className="h-9 text-[13px]" />
                       <div className="flex justify-end gap-1.5">
-                        <Button size="sm" variant="ghost" onClick={() => void run({ target: "copy", feedback: rewrite || "Write a fresh alternative." })}>
-                          All platforms
-                        </Button>
                         <Button size="sm" variant="primary" type="submit">
-                          Rewrite {PLATFORM_LABEL[platform]}
+                          Rewrite
                         </Button>
                       </div>
                     </form>
                   ) : null}
+
+                  <div className="mt-4 rounded-[18px] border border-line">
+                    <div className="flex items-center justify-between gap-2 px-4 py-3">
+                      <span className="flex items-center gap-2 text-[13.5px] font-medium">
+                        <Languages className="size-4" /> {translation ? `${translation.language} version` : "Other language"}
+                      </span>
+                      <Button size="sm" variant={translation ? "ghost" : "soft"} icon={<Languages />} disabled={generating} onClick={() => run({ target: "translate" })}>
+                        {translation ? "Translate again" : /georgian/i.test(post.language ?? school?.languages?.[0] ?? "") || /[ა-ჰ]/.test(platformCopy.caption) ? "Translate to English" : "Translate to Georgian"}
+                      </Button>
+                    </div>
+                    {translation ? (
+                      <div className="space-y-2 px-4 pb-4">
+                        <Textarea autoGrow value={translation.caption} disabled={generating} onChange={(event) => edit({ translation: { ...translation, caption: event.target.value } })} aria-label={`${translation.language} caption`} className="min-h-[120px] text-[13.5px]" />
+                        {translation.headline ? (
+                          <p className="text-[12.5px] text-muted">
+                            On the visual: <span className="text-ink">{translation.headline}</span>
+                            {translation.subheadline ? <> · {translation.subheadline}</> : null}
+                            {translation.cta ? <> · {translation.cta}</> : null}
+                          </p>
+                        ) : null}
+                        <div className="flex justify-end gap-1.5">
+                          <Button size="sm" icon={<Copy />} onClick={() => copyText(translatedCaption, `${translation.language} caption copied`)}>
+                            Copy {translation.language}
+                          </Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="px-4 pb-3.5 text-[12.5px] text-muted">A version of the caption and the words on the visual in the other language, kept under the original.</p>
+                    )}
+                  </div>
                 </div>
               ) : (
                 <div className="rounded-2xl bg-wash px-4 py-6 text-center">
-                  <p className="text-[13px] text-muted">No {PLATFORM_LABEL[platform]} caption yet.</p>
-                  <Button size="sm" className="mt-3" disabled={generating} onClick={() => run({ target: "copy", platform })}>
+                  <p className="text-[13px] text-muted">No caption yet.</p>
+                  <Button size="sm" className="mt-3" disabled={generating} onClick={() => run({ target: "copy" })}>
                     Write it
                   </Button>
                 </div>
@@ -714,6 +752,8 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
           )}
         </section>
       </div>
+
+      <PostPreview open={previewing} onClose={() => setPreviewing(false)} post={post} school={school} visuals={visuals} fonts={fonts} caption={platformCopy?.caption ?? ""} hashtags={platformCopy?.hashtags ?? []} />
 
       <PhotoChooser
         open={choosing}

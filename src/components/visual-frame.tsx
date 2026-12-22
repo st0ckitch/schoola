@@ -131,9 +131,96 @@ function setEditable(doc: Document, on: boolean) {
   }
 }
 
+/**
+ * Photo editing: a marked photo can be dragged inside its frame and zoomed with the wheel. The
+ * image's offset and size are changed in place; the server reads the new crop back from them.
+ */
+function setPhotoEditing(doc: Document, on: boolean, scale: () => number): () => void {
+  const photos = Array.from(doc.querySelectorAll<HTMLImageElement>("img[data-photo]"));
+  if (!on || !photos.length) return () => {};
+  const stops: (() => void)[] = [];
+  for (const img of photos) {
+    const frame = (img.getAttribute("data-frame") ?? "").match(/^(\d+)x(\d+)$/);
+    if (!frame) continue;
+    const fw = Number(frame[1]);
+    const fh = Number(frame[2]);
+    const baseW = parseFloat(img.style.width) / Number(img.getAttribute("data-zoom") || 1);
+    const baseH = parseFloat(img.style.height) / Number(img.getAttribute("data-zoom") || 1);
+    img.style.cursor = "grab";
+    img.title = "Drag to move the photo, scroll to zoom";
+    const clamp = () => {
+      const w = parseFloat(img.style.width);
+      const h = parseFloat(img.style.height);
+      img.style.left = `${Math.min(0, Math.max(fw - w, parseFloat(img.style.left)))}px`;
+      img.style.top = `${Math.min(0, Math.max(fh - h, parseFloat(img.style.top)))}px`;
+    };
+    let drag: { x: number; y: number; left: number; top: number } | null = null;
+    const down = (event: PointerEvent) => {
+      event.preventDefault();
+      drag = { x: event.clientX, y: event.clientY, left: parseFloat(img.style.left), top: parseFloat(img.style.top) };
+      img.setPointerCapture(event.pointerId);
+      img.style.cursor = "grabbing";
+    };
+    const move = (event: PointerEvent) => {
+      if (!drag) return;
+      const k = scale() || 1;
+      img.style.left = `${drag.left + (event.clientX - drag.x) / k}px`;
+      img.style.top = `${drag.top + (event.clientY - drag.y) / k}px`;
+      clamp();
+    };
+    const up = () => {
+      drag = null;
+      img.style.cursor = "grab";
+    };
+    const wheel = (event: WheelEvent) => {
+      event.preventDefault();
+      const current = Number(img.getAttribute("data-zoom") || 1);
+      const next = Math.max(1, Math.min(3, current * (event.deltaY < 0 ? 1.06 : 1 / 1.06)));
+      if (next === current) return;
+      // Zoom about the pointer, so the detail under it stays put.
+      const rect = img.getBoundingClientRect();
+      const k = scale() || 1;
+      const px = (event.clientX - rect.left) / k;
+      const py = (event.clientY - rect.top) / k;
+      const ratio = next / current;
+      img.style.left = `${parseFloat(img.style.left) - px * (ratio - 1)}px`;
+      img.style.top = `${parseFloat(img.style.top) - py * (ratio - 1)}px`;
+      img.style.width = `${baseW * next}px`;
+      img.style.height = `${baseH * next}px`;
+      img.setAttribute("data-zoom", next.toFixed(3));
+      clamp();
+    };
+    img.addEventListener("pointerdown", down);
+    img.addEventListener("pointermove", move);
+    img.addEventListener("pointerup", up);
+    img.addEventListener("pointercancel", up);
+    img.addEventListener("wheel", wheel, { passive: false });
+    stops.push(() => {
+      img.removeEventListener("pointerdown", down);
+      img.removeEventListener("pointermove", move);
+      img.removeEventListener("pointerup", up);
+      img.removeEventListener("pointercancel", up);
+      img.removeEventListener("wheel", wheel);
+      img.style.cursor = "";
+      img.removeAttribute("title");
+    });
+  }
+  // Photos sit under text in the layouts; while editing they must take the pointer.
+  const style = doc.createElement("style");
+  style.setAttribute("data-photo-edit-style", "");
+  style.textContent = "img[data-photo]{pointer-events:auto;touch-action:none}img[data-photo]:hover{outline:3px dashed rgba(130,87,245,.55);outline-offset:-3px}";
+  doc.head.appendChild(style);
+  stops.push(() => style.remove());
+  return () => stops.forEach((stop) => stop());
+}
+
 function cleanHtml(doc: Document): string {
   const copy = doc.body.cloneNode(true) as HTMLElement;
   copy.querySelectorAll("[contenteditable]").forEach((node) => node.removeAttribute("contenteditable"));
+  copy.querySelectorAll("img[data-photo]").forEach((node) => {
+    node.removeAttribute("title");
+    (node as HTMLElement).style.cursor = "";
+  });
   return copy.innerHTML;
 }
 
@@ -216,10 +303,23 @@ export const VisualFrame = React.forwardRef<VisualFrameHandle, Props>(function V
     [visual.kind, visual.html, visual.width, visual.height, fontKey],
   );
 
+  const scaleRef = React.useRef(scale);
+  scaleRef.current = scale;
+  const stopPhotos = React.useRef<() => void>(() => {});
+  const applyEditing = React.useCallback(
+    (on: boolean) => {
+      const doc = frame.current?.contentDocument;
+      if (!doc?.body) return;
+      stopPhotos.current();
+      setEditable(doc, on);
+      stopPhotos.current = setPhotoEditing(doc, on, () => scaleRef.current);
+    },
+    [],
+  );
   React.useEffect(() => {
-    const doc = frame.current?.contentDocument;
-    if (doc?.body) setEditable(doc, !!editable);
-  }, [editable, srcDoc]);
+    applyEditing(!!editable);
+    return () => stopPhotos.current();
+  }, [editable, srcDoc, applyEditing]);
 
   React.useImperativeHandle(
     ref,
@@ -252,10 +352,7 @@ export const VisualFrame = React.forwardRef<VisualFrameHandle, Props>(function V
           title="Post visual"
           sandbox="allow-same-origin"
           srcDoc={srcDoc}
-          onLoad={() => {
-            const doc = frame.current?.contentDocument;
-            if (doc?.body) setEditable(doc, !!editable);
-          }}
+          onLoad={() => applyEditing(!!editable)}
           className={cn("absolute left-0 top-0 origin-top-left border-0", !editable && "pointer-events-none")}
           style={{ width: visual.width, height: visual.height, transform: `scale(${scale})` }}
         />

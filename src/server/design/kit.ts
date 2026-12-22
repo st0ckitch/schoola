@@ -343,11 +343,16 @@ export const ctaHeight = (size: number) => size * 1.7;
 // ---- Pictures -------------------------------------------------------------------------------
 
 /** Places a photo inside a frame: the subject at the centre where the photo allows, never a gap. */
+/**
+ * The photo inside its frame. The image carries the slot it came from and the frame size, so a
+ * marketer can drag and zoom it in the editor and the new crop can be written back to the spec.
+ */
 export function photoImg(c: Canvas, use: PhotoUse, w: number, h: number): string {
   const info = c.photos.get(use.id);
   if (!info) return "";
   const cover = Math.max(w / info.width, h / info.height);
-  const scale = cover * Math.max(1, Math.min(3, use.zoom || 1));
+  const zoom = Math.max(1, Math.min(3, use.zoom || 1));
+  const scale = cover * zoom;
   const rw = info.width * scale;
   const rh = info.height * scale;
   const fx = (use.focus_x ?? 50) / 100;
@@ -355,7 +360,8 @@ export function photoImg(c: Canvas, use: PhotoUse, w: number, h: number): string
   const left = Math.min(0, Math.max(w - rw, w / 2 - fx * rw));
   const top = Math.min(0, Math.max(h - rh, h / 2 - fy * rh));
   const source = rw > 1700 ? 2400 : 1600;
-  return `<img src="${info.url(source)}" alt="" style="position:absolute;left:${px(left)};top:${px(top)};width:${px(rw)};height:${px(rh)}">`;
+  const slot = use.slot ? ` data-photo="${use.slot}" data-id="${use.id}" data-frame="${Math.round(w)}x${Math.round(h)}" data-zoom="${zoom.toFixed(3)}"` : "";
+  return `<img src="${info.url(source)}" alt=""${slot} style="position:absolute;left:${px(left)};top:${px(top)};width:${px(rw)};height:${px(rh)}">`;
 }
 
 /** Corner radii for a frame shape of the given size (the brand's circles, arches and leaves). */

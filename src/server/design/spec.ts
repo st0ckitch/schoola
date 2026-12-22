@@ -105,7 +105,10 @@ const PhotoUse = z.object({
   focus_y: z.number().describe("Where the subject sits down the photo: 0 top to 100 bottom. For a person, the centre of the face"),
   zoom: z.number().describe("1 shows as much of the photo as the frame allows; up to 3 closes in on a face or a detail"),
 });
-export type PhotoUse = z.infer<typeof PhotoUse>;
+export type PhotoUse = z.infer<typeof PhotoUse> & {
+  /** Where this photo sits in the spec ("photo", "gallery.0", "people.1"); set when rendering. */
+  slot?: string;
+};
 
 const Line = z.object({
   text: z.string().describe("One line of the headline, as it should break"),
@@ -176,7 +179,10 @@ export const LOOKS: Look[] = [
 export const lookName = (look: Look) => `${look.tone === "brand" ? "Brand blue" : look.tone === "light" ? "Light" : "Deep"} · ${look.frame}`;
 export const lookIndex = (look: Look | null | undefined) => (look ? LOOKS.findIndex((item) => item.tone === look.tone && item.frame === look.frame) : -1);
 
-export type SlideSpec = z.infer<typeof SlideSpec> & {
+export type SlideSpec = Omit<z.infer<typeof SlideSpec>, "photo" | "gallery" | "people"> & {
+  photo: PhotoUse | null;
+  gallery: PhotoUse[];
+  people: (Omit<z.infer<typeof Person>, "photo"> & { photo: PhotoUse | null })[];
   look?: Look;
   /** Drawn as a full-photo cover: the photo fills the canvas, the words sit over its foot. Keeps the layout to go back to. */
   cover?: { from: LayoutId };

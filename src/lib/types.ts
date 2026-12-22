@@ -295,7 +295,10 @@ export interface PostCopy {
   subheadline?: string;
   cta?: string;
   slides?: { title: string; body: string }[];
+  /** The one caption of the post, stored under each network it goes to (the same text on all). */
   platforms?: Partial<Record<Platform, PlatformCopy>>;
+  /** The caption and the words on the visual in the other language, written on request. */
+  translation?: { language: string; caption: string; headline: string; subheadline: string; cta: string; slides: { title: string; body: string }[] } | null;
   alt_text?: string;
   video?: VideoPlan | null;
 }

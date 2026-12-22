@@ -440,6 +440,15 @@ function plan(text) {
   return { summary: arcs ? `Each highlighted event gets a teaser, day-of stories and a recap led by video; the others get one light post. ${videos} of the ${ideas.length} posts are video.` : `One post per event, ${videos} of them reels; carousels only for sponsored events.`, ideas };
 }
 
+/** A pretend translation: the same words with a marker, so tests can see the target language. */
+function translation(text) {
+  const to = text.match(/Write this post's copy in (English|Georgian)/)?.[1] ?? "English";
+  const grab = (label) => text.match(new RegExp(`- ${label}: (.*)`))?.[1]?.trim() ?? "";
+  const captionBlock = text.split("CAPTION (without hashtags)\n")[1]?.split("\n\nWORDS ON THE VISUAL")[0] ?? "";
+  const slides = [...text.matchAll(/^\s+\d+\. (.+?) — (.*)$/gm)].map((m) => ({ title: `[${to}] ${m[1]}`, body: `[${to}] ${m[2]}` }));
+  return { caption: `[${to}] ${captionBlock}`, headline: `[${to}] ${grab("headline")}`, subheadline: grab("subheadline") ? `[${to}] ${grab("subheadline")}` : "", cta: grab("cta") ? `[${to}] ${grab("cta")}` : "", slides };
+}
+
 function copy(text) {
   const event = text.match(/EVENT \[[^\]]+\]: (.+?)(?: \(marked|\n)/)?.[1]?.trim();
   const idea = text.match(/THE IDEA\n- Title: (.+)/)?.[1]?.trim();
@@ -465,9 +474,8 @@ function copy(text) {
     cta: theme.cta,
     slides: [],
     video: null,
-    instagram: null,
-    facebook: null,
-    linkedin: null,
+    caption: `${theme.headline} ${detail}.${where ? `\n\n📅 ${where}` : ""}\n\n${theme.cta} 👉`,
+    hashtags: [tag, "#ExploreBGA".replace("BGA", bist ? "BIST" : "BGA")],
     alt_text: `Photograph from ${subject} at ${school}, with the headline “${theme.headline}”.`,
   };
   if (/carousel/i.test(format)) {
@@ -724,7 +732,8 @@ function answerClaude(body) {
     if (props.suggest_highlight) return JSON.stringify(eventInfo(user));
     if (props.focal_x) return JSON.stringify(imageInfo(user));
     if (props.heading_font) return JSON.stringify(brandInfo(user));
-    if (props.instagram) return stats.copy++, (lastPrompt = user), JSON.stringify(copy(user));
+    if (props.caption && !props.title) return JSON.stringify(translation(user));
+    if (props.caption) return stats.copy++, (lastPrompt = user), JSON.stringify(copy(user));
     if (props.is_post) return JSON.stringify(screenshot(body));
     if (props.issued_on) return JSON.stringify(listedEvents());
     if (props.sorted) return JSON.stringify(sortedEntries(user));
@@ -974,13 +983,17 @@ async function handleGemini(req, res, url) {
       content = [{ type: "image", mime_type: "image/png", data: (await sharp(Buffer.from(svg)).png().toBuffer()).toString("base64") }];
     } else {
       const props = body.response_format?.schema?.properties ?? {};
-      if (props.instagram) {
+      if (props.caption && !props.title) {
+        content = [{ type: "text", text: JSON.stringify(translation(input)) }];
+        return json(res, 200, { id: `int_${hash(input).slice(0, 12)}`, status: "completed", model: body.model, steps: [{ type: "model_output", content }], usage: { total_input_tokens: 1200, total_output_tokens: 300 } });
+      }
+      if (props.caption) {
         stats.copy++;
         lastPrompt = input;
         // /control?geminibusy=1 makes every Gemini text model answer "high demand", like the free tier does.
         if (control.geminibusy) return json(res, 503, { error: { code: 503, message: `${body.model} is currently experiencing high demand, spikes in demand are usually temporary. Please try again later.`, status: "UNAVAILABLE" } });
       }
-      const text = props.scenes ? JSON.stringify(videoInfo(input)) : props.instagram ? JSON.stringify(copy(input)) : "{}";
+      const text = props.scenes ? JSON.stringify(videoInfo(input)) : props.caption ? JSON.stringify(copy(input)) : "{}";
       content = [{ type: "text", text }];
     }
     return json(res, 200, { id: `int_${hash(input).slice(0, 12)}`, status: "completed", model: body.model, steps: [{ type: "model_output", content }], usage: { total_input_tokens: 5200, total_output_tokens: 640 } });

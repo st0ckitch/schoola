@@ -176,12 +176,6 @@ ${existing || "(nothing yet)"}`,
 /** Gemini models on the free tier that write natural Georgian, tried in this order when the chosen one is busy. */
 const GEMINI_COPY_FALLBACKS = ["gemini-3.6-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite"];
 
-const platformCopy = z
-  .object({
-    caption: z.string().describe("The caption without hashtags"),
-    hashtags: z.array(z.string()).describe("Hashtags, each starting with #"),
-  })
-  .nullable();
 
 const CopyOut = z.object({
   title: z.string(),
@@ -198,10 +192,18 @@ const CopyOut = z.object({
       audio_suggestion: z.string(),
     })
     .nullable(),
-  instagram: platformCopy,
-  facebook: platformCopy,
-  linkedin: platformCopy,
+  caption: z.string().describe("The one caption of the post, without hashtags; the same text goes to every network"),
+  hashtags: z.array(z.string()).describe("Hashtags, each starting with #"),
   alt_text: z.string(),
+});
+
+/** The copy in the other language, keeping every fact, name, figure and the school's tone. */
+const TranslationOut = z.object({
+  caption: z.string().describe("The caption in the target language, hashtags left out"),
+  headline: z.string(),
+  subheadline: z.string(),
+  cta: z.string(),
+  slides: z.array(z.object({ title: z.string(), body: z.string() })),
 });
 
 export interface CopyRequest {
@@ -249,7 +251,7 @@ function copyPrompt(request: CopyRequest): string {
 
 POST
 - Format: ${MEDIA_TYPE_LABEL[request.mediaType]}
-- Platforms: ${wanted}. Write a separate caption for each of these, adapted to how that platform reads. Return null for platforms not listed.
+- Platforms: ${wanted}. One caption goes to all of them, word for word, so write it to read well everywhere: clear first line, short paragraphs, emoji and hashtags the way the school uses them.
 - Language: ${languageBrief(language, request.school)}
 - Today is ${today} (${weekdayName(today)}). ${when.brief}
 
@@ -280,7 +282,7 @@ WHAT TO RETURN
 - cta: two to four words for the call to action on the visual, or an empty string.
 - slides: ${request.mediaType === "carousel" ? "five to eight slides, each with a title (eight words at most) and a body (22 words at most). Slide 1 is the cover; the last slide is the takeaway with the call to action." : "an empty list (this is not a carousel)."}
 - video: ${request.mediaType === "video" ? "the reel plan: hook (the first two seconds), duration, four to seven beats (time range, what we see, on-screen text of six words at most, sound), cover_text of three to five words and an audio suggestion. Build the beats from the footage on file where there is any, citing clip ids and timecodes." : "null (this is not a video)."}
-- instagram, facebook, linkedin: the caption without hashtags, and the hashtags as a separate list.
+- caption: the one caption, without hashtags. hashtags: the hashtags as a separate list.
 - alt_text: one sentence describing the visual for screen readers.
 
 Use only facts from the knowledge base and the notes above. When something essential is missing (a date, a time, a place), leave it out rather than invent it.`;
@@ -327,15 +329,10 @@ export async function writeCopy(request: CopyRequest): Promise<{ copy: PostCopy;
       await withClaude();
     }
   }
+  // The same caption on every network the post goes to.
   const platforms: PostCopy["platforms"] = {};
-  for (const platform of request.platforms) {
-    const value = out[platform];
-    if (!value) continue;
-    platforms[platform] = {
-      caption: value.caption.trim(),
-      hashtags: value.hashtags.map((tag) => (tag.startsWith("#") ? tag : `#${tag}`).replace(/\s+/g, "")).filter((tag) => tag.length > 1),
-    };
-  }
+  const caption = { caption: out.caption.trim(), hashtags: out.hashtags.map((tag) => (tag.startsWith("#") ? tag : `#${tag}`).replace(/\s+/g, "")).filter((tag) => tag.length > 1) };
+  for (const platform of request.platforms) platforms[platform] = { ...caption };
   const copy: PostCopy = {
     headline: out.headline.trim(),
     subheadline: out.subheadline.trim(),
@@ -346,6 +343,50 @@ export async function writeCopy(request: CopyRequest): Promise<{ copy: PostCopy;
     video: request.mediaType === "video" ? out.video : null,
   };
   return { copy, title: out.title.trim(), model };
+}
+
+/** Writes the copy in the other language (Georgian ↔ English), as a native copywriter would. */
+export async function translateCopy(input: { school: School; copy: PostCopy; language: string | null; title: string }): Promise<{ translation: NonNullable<PostCopy["translation"]>; model: string }> {
+  const settings = getSettings();
+  const from = contentLanguage(input.language, input.school).primary;
+  const to = from === "Georgian" ? "English" : "Georgian";
+  const caption = input.copy.platforms ? Object.values(input.copy.platforms)[0]?.caption ?? "" : "";
+  const prompt = `Write this post's copy in ${to}. It was written in ${from} for ${input.school.name}.
+
+Keep every fact, name, figure, date and link exactly; keep the structure (lines, emoji, paragraph breaks) and the school's tone. Write it as a ${to} copywriter would, not word for word.${to === "Georgian" ? ` ${GEORGIAN_CRAFT}` : " British spelling."} Proper names the school writes in English stay in English.
+
+CAPTION (without hashtags)
+${caption}
+
+WORDS ON THE VISUAL
+- headline: ${input.copy.headline ?? ""}
+- subheadline: ${input.copy.subheadline ?? ""}
+- cta: ${input.copy.cta ?? ""}
+${input.copy.slides?.length ? `- slides:\n${input.copy.slides.map((slide, i) => `  ${i + 1}. ${slide.title} — ${slide.body}`).join("\n")}` : "- slides: none"}
+
+Return the caption and the words on the visual in ${to}; keep the headline to seven words and the cta to four. Return as many slides as given, in the same order.`;
+  const system = roleFor(settings.workspaceName);
+  const knowledge = schoolKnowledge(input.school.id);
+  let out: z.infer<typeof TranslationOut> | null = null;
+  let model = "";
+  if (copyEngine() === "gemini") {
+    for (const candidate of [geminiModels().copy, ...GEMINI_COPY_FALLBACKS.filter((id) => id !== geminiModels().copy)]) {
+      try {
+        out = await geminiJSON({ task: "copy", model: candidate, system: `${system}\n\n${knowledge}`, input: prompt, schema: TranslationOut, maxTokens: 8000, thinking: "medium" });
+        model = candidate;
+        break;
+      } catch (error) {
+        const status = error instanceof AIError ? error.status : undefined;
+        if (!(status === 429 || status === 404 || (status != null && status >= 500))) throw error;
+        if (!claudeConfigured()) throw error;
+      }
+    }
+  }
+  if (!out) {
+    model = settings.models.copyClaude;
+    out = await claudeJSON({ task: "copy", system, knowledge, schema: TranslationOut, maxTokens: 8000, effort: "medium", messages: [{ role: "user", content: prompt }] });
+  }
+  return { translation: { language: to, caption: out.caption.trim(), headline: out.headline.trim(), subheadline: out.subheadline.trim(), cta: out.cta.trim(), slides: out.slides }, model };
 }
 
 // ---- Visuals ----------------------------------------------------------------

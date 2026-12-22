@@ -4,7 +4,7 @@ import { CANVASES, type CanvasId, MEDIA_TYPE_LABEL, defaultCanvas } from "@/lib/
 import { logActivity } from "./activity";
 import { claudeConfigured } from "./ai/anthropic";
 import { writeBrief } from "./ai/brief";
-import { type PlanFormat, contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, writeCopy } from "./ai/create";
+import { type PlanFormat, contentLanguage, copyEngine, designVisuals, planIdeas, renderImageVisual, translateCopy, writeCopy } from "./ai/create";
 import { nextLook, renderSlides } from "./design/render";
 import { type SlideSpec, normalizeSpec } from "./design/spec";
 import { geminiConfigured } from "./ai/gemini";
@@ -22,7 +22,7 @@ type Actor = Pick<User, "id" | "name"> | null;
 // ---- Posts --------------------------------------------------------------------
 
 export interface PostRunOptions {
-  target: "all" | "copy" | "visual";
+  target: "all" | "copy" | "visual" | "translate";
   feedback?: string | null;
   platform?: Platform | null;
   slide?: number | null;
@@ -72,6 +72,15 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
   const models: Record<string, string> = { ...(post.models ?? {}) };
   let copyDone = !!Object.keys(copy.platforms ?? {}).length;
   try {
+    if (options.target === "translate") {
+      stage(`Translating the copy with ${copyEngine() === "gemini" ? "Gemini" : "Claude"}`, 0.3);
+      const done = await translateCopy({ school, copy, language: post.language, title });
+      copy = { ...copy, translation: done.translation };
+      models.translation = done.model;
+      update("posts", postId, { copy, models, status: "draft", stage: null, error: null, updated_at: now() });
+      logActivity({ user: actor, school_id: post.school_id, type: "post.revised", entity: "post", entity_id: postId, title: `Translated “${title}” into ${done.translation.language}` });
+      return { post_id: postId };
+    }
     if (options.target !== "visual") {
       stage(`Writing the copy with ${copyEngine() === "gemini" ? "Gemini" : "Claude"}`, 0.15);
       const revise = !!options.feedback?.trim() && copyDone;
@@ -80,7 +89,7 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
         event,
         idea,
         mediaType: post.media_type,
-        platforms: options.platform ? [options.platform] : post.platforms,
+        platforms: post.platforms,
         language: post.language,
         direction: post.direction,
         mediaIds: post.media_ids,
@@ -88,12 +97,9 @@ async function runPost(postId: string, actor: Actor, options: PostRunOptions, jo
         previous: revise ? copy : null,
         feedback: revise ? options.feedback : null,
       });
-      if (options.platform) {
-        copy = { ...copy, platforms: { ...(copy.platforms ?? {}), ...written.copy.platforms } };
-      } else {
-        copy = written.copy;
-        if (!title.trim() || title === "Untitled post") title = written.title || title;
-      }
+      // New words make the old translation stale.
+      copy = { ...written.copy, translation: null };
+      if (!title.trim() || title === "Untitled post") title = written.title || title;
       models.copy = written.model;
       copyDone = true;
       update("posts", postId, { copy, title, models, updated_at: now() });

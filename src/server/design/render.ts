@@ -50,7 +50,18 @@ function hash(text: string): number {
   return h >>> 0;
 }
 
-export function renderSlide(spec: SlideSpec, options: RenderOptions): string {
+/** The same spec with every photo told which slot it fills, so the drawn image can say so. */
+function withSlots(spec: SlideSpec): SlideSpec {
+  return {
+    ...spec,
+    photo: spec.photo ? { ...spec.photo, slot: "photo" } : null,
+    gallery: spec.gallery.map((use, i) => ({ ...use, slot: `gallery.${i}` })),
+    people: spec.people.map((person, i) => ({ ...person, photo: person.photo ? { ...person.photo, slot: `people.${i}` } : null })),
+  };
+}
+
+export function renderSlide(input: SlideSpec, options: RenderOptions): string {
+  const spec = withSlots(input);
   const look = spec.look ?? LOOKS[0];
   const theme = themeFor(options.school, options.georgian, look.tone);
   const canvas = new Canvas({
@@ -103,9 +114,44 @@ const joined = (parts: string[] | undefined) => (parts ? parts.join(" ").replace
  * Takes the words a marketer typed into a layout and writes them into the spec. A headline line
  * that was given a line break becomes two lines with the same highlight.
  */
+/** Crops set in the editor: the image's offset inside its frame, turned back into focus and zoom. */
+function photoCrops(html: string): Map<string, { focus_x: number; focus_y: number; zoom: number }> {
+  const out = new Map<string, { focus_x: number; focus_y: number; zoom: number }>();
+  const pattern = /<img\b[^>]*\bdata-photo="([^"]+)"[^>]*>/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(html))) {
+    const tag = match[0];
+    const attr = (name: string) => tag.match(new RegExp(`\\b${name}="([^"]*)"`))?.[1] ?? "";
+    const frame = attr("data-frame").match(/^(\d+)x(\d+)$/);
+    const style = attr("style");
+    // The browser writes "left: -12px" with a space once the style was touched; the server "left:-12px".
+    const num = (key: string) => Number(style.match(new RegExp(`(?:^|;)\\s*${key}:\\s*(-?[\\d.]+)px`))?.[1]);
+    const left = num("left");
+    const top = num("top");
+    const rw = num("width");
+    const rh = num("height");
+    const zoom = Number(attr("data-zoom"));
+    if (!frame || ![left, top, rw, rh, zoom].every(Number.isFinite) || rw <= 0 || rh <= 0) continue;
+    const w = Number(frame[1]);
+    const h = Number(frame[2]);
+    // left = w/2 - fx*rw  →  fx = (w/2 - left)/rw
+    const focus_x = Math.max(0, Math.min(100, ((w / 2 - left) / rw) * 100));
+    const focus_y = Math.max(0, Math.min(100, ((h / 2 - top) / rh) * 100));
+    out.set(match[1], { focus_x, focus_y, zoom: Math.max(1, Math.min(3, zoom)) });
+  }
+  return out;
+}
+
 export function applyEdits(input: SlideSpec, html: string): SlideSpec {
   const spec: SlideSpec = JSON.parse(JSON.stringify(input));
   const slots = slotTexts(html);
+  for (const [slot, crop] of photoCrops(html)) {
+    if (slot === "photo" && spec.photo) Object.assign(spec.photo, crop);
+    const gallery = slot.match(/^gallery\.(\d+)$/);
+    if (gallery && spec.gallery[Number(gallery[1])]) Object.assign(spec.gallery[Number(gallery[1])], crop);
+    const person = slot.match(/^people\.(\d+)$/);
+    if (person && spec.people[Number(person[1])]?.photo) Object.assign(spec.people[Number(person[1])].photo!, crop);
+  }
   const headline: SlideSpec["headline"] = [];
   spec.headline.forEach((line, i) => {
     const text = slots.has(`h.${i}`) ? slots.get(`h.${i}`)!.join(" ") : line.text;

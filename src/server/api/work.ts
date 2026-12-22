@@ -290,8 +290,9 @@ route("POST", "posts/:id/run", async (ctx) => {
   if (!post) throw notFound("Post not found");
   if (post.status === "generating") throw badRequest("This post is still being generated");
   const body = await ctx.json();
-  const target = oneOf(body.target ?? "all", ["all", "copy", "visual"] as const, "Target");
-  if (target !== "copy" && post.mode === "copy" && body.mode !== "full") throw badRequest("This post is copy only. Switch it to copy and visual first.");
+  const target = oneOf(body.target ?? "all", ["all", "copy", "visual", "translate"] as const, "Target");
+  if (target === "translate" && !Object.keys(post.copy?.platforms ?? {}).length) throw badRequest("Write the copy first, then translate it.");
+  if (target !== "copy" && target !== "translate" && post.mode === "copy" && body.mode !== "full") throw badRequest("This post is copy only. Switch it to copy and visual first.");
   if (body.mode === "full" && post.mode !== "full") update("posts", post.id, { mode: "full" });
   const canvas = body.canvas ? (oneOf(body.canvas, Object.keys(CANVASES) as CanvasId[], "Size") as CanvasId) : null;
   startPostRun(post.id, ctx.user, {
