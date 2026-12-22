@@ -344,7 +344,7 @@ route("POST", "media/analyze", async (ctx) => {
 
 // ---- Post examples ----------------------------------------------------------------
 // Real published posts the brain studies: pasted text, screenshots, or both. Each school keeps
-// its best twenty, which is enough to learn a style from and few enough to read every time.
+// its best forty, which is enough to learn a style from and few enough to read every time.
 
 const PLATFORMS = ["instagram", "facebook", "linkedin"] as const;
 const FORMATS = ["video", "carousel", "static", "story"] as const;

@@ -1,7 +1,7 @@
 import type { MediaType, Phase, Platform } from "./types";
 
 /** Most post examples the brain keeps per school. */
-export const MAX_EXAMPLES = 20;
+export const MAX_EXAMPLES = 40;
 
 export const PLATFORMS: { id: Platform; label: string; limit: number; hashtagHint: string }[] = [
   { id: "instagram", label: "Instagram", limit: 2200, hashtagHint: "5–10 hashtags" },
