@@ -114,9 +114,14 @@ export class Canvas {
   /** The wrapper attributes and the shifted position of a block the marketer may move. */
   block(name: string, x: number, y: number): { x: number; y: number; attrs: string } {
     const nudge = this.nudges[name];
-    const dx = nudge ? nudge.dx * this.W : 0;
-    const dy = nudge ? nudge.dy * this.H : 0;
-    return { x: x + dx, y: y + dy, attrs: ` data-block="${name}" data-origin="${Math.round(x)},${Math.round(y)}"` };
+    let nx = x;
+    let ny = y;
+    if (nudge) {
+      // A moved block stays on the canvas whatever the size: its origin keeps inside the margins.
+      nx = Math.max(this.mx * 0.5, Math.min(this.W - this.mx * 3, x + nudge.dx * this.W));
+      ny = Math.max(this.safeTop * 0.5, Math.min(this.safeBottom - 60 * this.u, y + nudge.dy * this.H));
+    }
+    return { x: nx, y: ny, attrs: ` data-block="${name}" data-origin="${Math.round(x)},${Math.round(y)}"` };
   }
   get first() {
     return this.index === 0;
