@@ -969,11 +969,13 @@ function poster(c: Canvas, s: SlideSpec) {
     const panelX = c.wide ? 0 : 0;
     if (cover) {
       // A cover keeps the photo in view: the words sit on a gradient that fades up into it.
-      const fade = Math.min(H * 0.35, panelH * 0.9);
+      // The wash stays light so the photo reads: clear above the words, about half-strength behind
+      // the headline (which sits on its own bars), deeper only at the very foot.
+      const fade = Math.min(H * 0.28, panelH * 0.7);
       draws.push(() =>
         c.wide
-          ? `<div style="position:absolute;left:0;top:0;width:${px(panelW + 120 * u)};height:${px(H)};background:linear-gradient(90deg,${t.bg}f2 ${px(panelW * 0.7)},${t.bg}00)"></div>`
-          : `<div style="position:absolute;left:0;top:${px(panelTop - fade)};width:${px(W)};height:${px(H - panelTop + fade)};background:linear-gradient(180deg,${t.bg}00,${t.bg}d9 ${px(fade)},${t.bg}f2)"></div>`,
+          ? `<div style="position:absolute;left:0;top:0;width:${px(panelW + 160 * u)};height:${px(H)};background:linear-gradient(90deg,${t.bg}b3 ${px(panelW * 0.55)},${t.bg}66 ${px(panelW * 0.85)},${t.bg}00)"></div>`
+          : `<div style="position:absolute;left:0;top:${px(panelTop - fade)};width:${px(W)};height:${px(H - panelTop + fade)};background:linear-gradient(180deg,${t.bg}00,${t.bg}73 ${px(fade)},${t.bg}a6 ${px(fade + (H - panelTop) * 0.5)},${t.bg}cc)"></div>`,
       );
     } else {
       draws.push(() => `<div style="position:absolute;left:${px(panelX)};top:${px(panelTop)};width:${px(panelW)};height:${px(H - panelTop)};background:${t.bg};${c.wide ? `border-top-right-radius:0;` : `border-top-right-radius:${px(c.frame === "rounded" || c.frame === "circle" ? 60 * u : 0)};`}"></div>`);
@@ -1120,7 +1122,7 @@ function ribbon(c: Canvas, s: SlideSpec) {
   fit(c, (k) => {
     const draws: Draw[] = [];
     draws.push(() => photoFrame(c, photo, { x: 0, y: 0, w: W, h: H }));
-    draws.push(() => `<div style="position:absolute;inset:0;background:linear-gradient(180deg,${t.bg}99,${t.bg}22 40%,${t.bg}cc)"></div>`);
+    draws.push(() => `<div style="position:absolute;inset:0;background:linear-gradient(180deg,${t.bg}66,${t.bg}00 30%,${t.bg}00 60%,${t.bg}99)"></div>`);
     if (showLogo(c)) draws.push(() => logoPlate(c, c.mx, c.safeTop, c.wide ? 0.17 : 0.26).html);
     // The band: a tilted strip in the bar colour with the headline set along it.
     const angle = c.wide ? -5 : -7;
