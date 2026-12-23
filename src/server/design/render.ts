@@ -5,7 +5,7 @@ import type { School } from "@/lib/types";
 import { imageFile, mediaByIds } from "../media";
 import { Canvas, type PhotoInfo } from "./kit";
 import { LAYOUT_RENDERERS } from "./layouts";
-import { type Look, LOOKS, type SlideSpec, lookIndex, normalizeLook, normalizeSpec, photosOf } from "./spec";
+import { type Look, LOOKS, type SlideSpec, lookIndex, normalizeLook, normalizeSpec, photosOf, withoutHidden } from "./spec";
 import { list } from "../db";
 import { themeFor } from "./theme";
 
@@ -61,11 +61,12 @@ function withSlots(spec: SlideSpec): SlideSpec {
 }
 
 export function renderSlide(input: SlideSpec, options: RenderOptions): string {
-  const spec = withSlots(input);
+  const spec = withSlots(withoutHidden(input));
   const look = spec.look ?? LOOKS[0];
   const theme = themeFor(options.school, options.georgian, look.tone);
   const canvas = new Canvas({
     frame: look.frame,
+    nudges: input.nudges,
     width: options.width,
     height: options.height,
     theme,
@@ -142,9 +143,48 @@ function photoCrops(html: string): Map<string, { focus_x: number; focus_y: numbe
   return out;
 }
 
-export function applyEdits(input: SlideSpec, html: string): SlideSpec {
+/** Blocks whose wrapper was dragged: the offset from where the layout put it, as canvas fractions. */
+function blockMoves(html: string, width: number, height: number): Record<string, { dx: number; dy: number }> {
+  const out: Record<string, { dx: number; dy: number }> = {};
+  const pattern = /<div\b[^>]*\bdata-block="([^"]+)"[^>]*\bdata-origin="(-?\d+),(-?\d+)"[^>]*\bstyle="([^"]*)"/gi;
+  let match: RegExpExecArray | null;
+  while ((match = pattern.exec(html))) {
+    const style = match[4];
+    const left = Number(style.match(/(?:^|;)\s*left:\s*(-?[\d.]+)px/)?.[1]);
+    const top = Number(style.match(/(?:^|;)\s*top:\s*(-?[\d.]+)px/)?.[1]);
+    if (!Number.isFinite(left) || !Number.isFinite(top)) continue;
+    const dx = (left - Number(match[2])) / width;
+    const dy = (top - Number(match[3])) / height;
+    if (Math.abs(dx) > 0.001 || Math.abs(dy) > 0.001) out[match[1]] = { dx, dy };
+  }
+  return out;
+}
+
+export function applyEdits(input: SlideSpec, html: string, context?: { before: string; width: number; height: number }): SlideSpec {
   const spec: SlideSpec = JSON.parse(JSON.stringify(input));
   const slots = slotTexts(html);
+  if (context) {
+    // Text the marketer removed: a slot the layout showed before that is gone or empty now.
+    const hidden = new Set(spec.hidden ?? []);
+    for (const slot of slotTexts(context.before).keys()) {
+      const now = slots.get(slot);
+      if (!now || !now.join("").trim()) hidden.add(slot);
+    }
+    if (hidden.size) spec.hidden = [...hidden];
+    // Blocks the marketer dragged: the drag adds to whatever offset the block already had, since
+    // data-origin is where the layout put it before that offset.
+    const moves = blockMoves(html, context.width, context.height);
+    const nudges: Record<string, { dx: number; dy: number }> = { ...(spec.nudges ?? {}) };
+    for (const [name, move] of Object.entries(moves)) {
+      const before = spec.nudges?.[name] ?? { dx: 0, dy: 0 };
+      const dx = move.dx - before.dx;
+      const dy = move.dy - before.dy;
+      // data-origin holds the unshifted position, so the measured move already includes the old offset.
+      nudges[name] = { dx: before.dx + dx, dy: before.dy + dy };
+    }
+    for (const name of Object.keys(nudges)) if (html.includes(`data-block="${name}"`) && !(name in moves)) delete nudges[name];
+    spec.nudges = Object.keys(nudges).length ? nudges : undefined;
+  }
   for (const [slot, crop] of photoCrops(html)) {
     if (slot === "photo" && spec.photo) Object.assign(spec.photo, crop);
     const gallery = slot.match(/^gallery\.(\d+)$/);

@@ -186,6 +186,10 @@ export type SlideSpec = Omit<z.infer<typeof SlideSpec>, "photo" | "gallery" | "p
   look?: Look;
   /** Drawn as a full-photo cover: the photo fills the canvas, the words sit over its foot. Keeps the layout to go back to. */
   cover?: { from: LayoutId };
+  /** Text the marketer removed in the editor, by slot ("subtitle", "h.1", "chip.0", "cta"...). */
+  hidden?: string[];
+  /** Blocks the marketer moved in the editor: offsets as fractions of the canvas, by block name. */
+  nudges?: Record<string, { dx: number; dy: number }>;
 };
 
 export const DesignOut = z.object({ slides: z.array(SlideSpec) });
@@ -235,7 +239,36 @@ export function normalizeSpec(input: Partial<SlideSpec> & { layout?: string }): 
     note: text(input.note, 240),
     ...(normalizeLook(input.look) ? { look: normalizeLook(input.look) } : {}),
     ...(input.cover && (LAYOUTS as readonly string[]).includes(input.cover.from) ? { cover: { from: input.cover.from } } : {}),
+    ...(Array.isArray(input.hidden) && input.hidden.length ? { hidden: [...new Set(input.hidden.filter((slot): slot is string => typeof slot === "string" && /^[\w.]{1,40}$/.test(slot)))].slice(0, 40) } : {}),
+    ...(input.nudges && typeof input.nudges === "object"
+      ? {
+          nudges: Object.fromEntries(
+            Object.entries(input.nudges)
+              .filter(([key, value]) => /^[\w.]{1,40}$/.test(key) && value && Number.isFinite(value.dx) && Number.isFinite(value.dy) && (Math.abs(value.dx) > 0.001 || Math.abs(value.dy) > 0.001))
+              .slice(0, 40)
+              .map(([key, value]) => [key, { dx: Math.max(-1, Math.min(1, value.dx)), dy: Math.max(-1, Math.min(1, value.dy)) }]),
+          ),
+        }
+      : {}),
   };
+}
+
+/** The slide with the removed text taken out, so layouts never draw it and the rest closes up. */
+export function withoutHidden(spec: SlideSpec): SlideSpec {
+  const hidden = new Set(spec.hidden ?? []);
+  if (!hidden.size) return spec;
+  const out: SlideSpec = JSON.parse(JSON.stringify(spec));
+  out.headline = out.headline.filter((_, i) => !hidden.has(`h.${i}`));
+  if (hidden.has("eyebrow")) out.eyebrow = "";
+  if (hidden.has("subtitle")) out.subtitle = "";
+  if (hidden.has("body")) out.body = "";
+  if (hidden.has("stat")) out.stat = "";
+  if (hidden.has("cta")) out.cta = "";
+  if (hidden.has("tag")) out.tag = "";
+  out.chips = out.chips.filter((_, i) => !hidden.has(`chip.${i}`));
+  out.people = out.people.map((person, i) => ({ ...person, name: hidden.has(`pname.${i}`) ? "" : person.name, role: hidden.has(`prole.${i}`) ? "" : person.role }));
+  out.groups = out.groups.map((group, g) => ({ ...group, label: hidden.has(`glabel.${g}`) ? "" : group.label, items: group.items.filter((_, i) => !hidden.has(`gitem.${g}.${i}`)) })).filter((group) => group.label || group.items.length);
+  return out;
 }
 
 /** Every photo a slide shows. */

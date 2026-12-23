@@ -214,6 +214,180 @@ function setPhotoEditing(doc: Document, on: boolean, scale: () => number): () =>
   return () => stops.forEach((stop) => stop());
 }
 
+/**
+ * Block editing: every text block (headline, subtitle, chips, call to action...) can be dragged to
+ * another place, snapping to the canvas centre, the margins and the other blocks, like a design
+ * tool's smart guides; and every piece of text gets a small × that removes it.
+ */
+function setBlockEditing(doc: Document, on: boolean, scale: () => number, size: { width: number; height: number }): () => void {
+  if (!on || !doc.body) return () => {};
+  const blocks = Array.from(doc.querySelectorAll<HTMLElement>("[data-block]"));
+  const stops: (() => void)[] = [];
+  const style = doc.createElement("style");
+  style.setAttribute("data-block-edit-style", "");
+  style.textContent = `
+[data-block]{outline:1.5px dashed rgba(130,87,245,.35);outline-offset:8px;border-radius:4px}
+[data-block]:hover{outline-color:rgba(130,87,245,.9)}
+.sc-handle{position:absolute;left:-30px;top:-2px;width:22px;height:22px;border-radius:999px;background:#8257f5;color:#fff;display:flex;align-items:center;justify-content:center;cursor:grab;font-size:13px;line-height:1;box-shadow:0 2px 8px rgba(0,0,0,.25);z-index:50;user-select:none}
+.sc-handle:active{cursor:grabbing}
+.sc-remove{position:absolute;right:-26px;top:-10px;width:20px;height:20px;border-radius:999px;background:#fff;color:#c0392b;border:1.5px solid #c0392b;display:none;align-items:center;justify-content:center;cursor:pointer;font-size:14px;line-height:1;font-family:sans-serif;z-index:60;user-select:none}
+[data-slot]{position:relative}
+[data-slot]:hover>.sc-remove{display:flex}
+.sc-guide{position:absolute;background:#ff2d78;pointer-events:none;z-index:40}
+.sc-guide.v{width:2px;top:0;height:${size.height}px}
+.sc-guide.h{height:2px;left:0;width:${size.width}px}
+.sc-tip{position:absolute;background:#111;color:#fff;font:12px/1 sans-serif;padding:4px 7px;border-radius:6px;pointer-events:none;z-index:70;white-space:nowrap}`;
+  doc.head.appendChild(style);
+  stops.push(() => style.remove());
+
+  // Remove buttons on every text element.
+  for (const el of Array.from(doc.body.querySelectorAll<HTMLElement>("[data-slot]"))) {
+    if (el.tagName === "IMG") continue;
+    const x = doc.createElement("span");
+    x.className = "sc-remove";
+    x.textContent = "×";
+    x.title = "Remove this text";
+    x.setAttribute("contenteditable", "false");
+    const onClick = (event: Event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      // A headline line stands alone; a slot with several lines (a paragraph) goes as a whole.
+      const slot = el.getAttribute("data-slot")!;
+      doc.body.querySelectorAll(`[data-slot="${slot}"]`).forEach((node) => node.remove());
+    };
+    x.addEventListener("mousedown", (event) => event.stopPropagation());
+    x.addEventListener("click", onClick);
+    el.appendChild(x);
+    stops.push(() => x.remove());
+  }
+
+  // Drag handles and smart guides on blocks.
+  const guides: HTMLElement[] = [];
+  const clearGuides = () => {
+    guides.forEach((g) => g.remove());
+    guides.length = 0;
+  };
+  const guide = (kind: "v" | "h", at: number) => {
+    const g = doc.createElement("div");
+    g.className = `sc-guide ${kind}`;
+    if (kind === "v") g.style.left = `${at - 1}px`;
+    else g.style.top = `${at - 1}px`;
+    doc.body.appendChild(g);
+    guides.push(g);
+  };
+  const tip = doc.createElement("div");
+  tip.className = "sc-tip";
+  tip.style.display = "none";
+  doc.body.appendChild(tip);
+  stops.push(() => tip.remove());
+  const SNAP = 10;
+  for (const block of blocks) {
+    const handle = doc.createElement("span");
+    handle.className = "sc-handle";
+    handle.textContent = "✥";
+    handle.title = "Drag to move this block";
+    handle.setAttribute("contenteditable", "false");
+    block.appendChild(handle);
+    stops.push(() => handle.remove());
+    let drag: { x: number; y: number; left: number; top: number; w: number; h: number } | null = null;
+    const rectOf = (el: HTMLElement) => {
+      // The block's real extent is its visible children (its wrapper may span the canvas).
+      const kids = Array.from(el.querySelectorAll<HTMLElement>("[data-slot]")).filter((k) => k.offsetWidth > 0);
+      const list = kids.length ? kids : [el];
+      const k = scale() || 1;
+      const base = doc.body.getBoundingClientRect();
+      let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
+      for (const kid of list) {
+        const rr = kid.getBoundingClientRect();
+        l = Math.min(l, (rr.left - base.left) / k);
+        t = Math.min(t, (rr.top - base.top) / k);
+        r = Math.max(r, (rr.right - base.left) / k);
+        b = Math.max(b, (rr.bottom - base.top) / k);
+      }
+      return { l, t, r, b, cx: (l + r) / 2, cy: (t + b) / 2 };
+    };
+    const down = (event: PointerEvent) => {
+      event.preventDefault();
+      event.stopPropagation();
+      const box = rectOf(block);
+      drag = { x: event.clientX, y: event.clientY, left: parseFloat(block.style.left), top: parseFloat(block.style.top), w: box.r - box.l, h: box.b - box.t };
+      handle.setPointerCapture(event.pointerId);
+    };
+    const move = (event: PointerEvent) => {
+      if (!drag) return;
+      const k = scale() || 1;
+      let left = drag.left + (event.clientX - drag.x) / k;
+      let top = drag.top + (event.clientY - drag.y) / k;
+      block.style.left = `${left}px`;
+      block.style.top = `${top}px`;
+      // Snap: the block's edges and centre against the canvas centre, the margins and other blocks.
+      const me = rectOf(block);
+      const margin = Math.round(size.width * 0.06);
+      const xs = [size.width / 2, margin, size.width - margin];
+      const ys = [size.height / 2, margin, size.height - margin];
+      for (const other of blocks) {
+        if (other === block) continue;
+        const o = rectOf(other);
+        xs.push(o.l, o.r, o.cx);
+        ys.push(o.t, o.b, o.cy);
+      }
+      clearGuides();
+      let snappedX: number | null = null;
+      let snappedY: number | null = null;
+      for (const edge of [me.l, me.cx, me.r]) {
+        const hit = xs.find((x) => Math.abs(x - edge) <= SNAP);
+        if (hit != null && snappedX == null) {
+          left += hit - edge;
+          snappedX = hit;
+        }
+      }
+      for (const edge of [me.t, me.cy, me.b]) {
+        const hit = ys.find((y) => Math.abs(y - edge) <= SNAP);
+        if (hit != null && snappedY == null) {
+          top += hit - edge;
+          snappedY = hit;
+        }
+      }
+      // A block never leaves the canvas: at least a sliver of it stays in view on every side.
+      const after = rectOf(block);
+      const keep = 24;
+      if (after.r < keep) left += keep - after.r;
+      if (after.l > size.width - keep) left -= after.l - (size.width - keep);
+      if (after.b < keep) top += keep - after.b;
+      if (after.t > size.height - keep) top -= after.t - (size.height - keep);
+      block.style.left = `${left}px`;
+      block.style.top = `${top}px`;
+      if (snappedX != null) guide("v", snappedX);
+      if (snappedY != null) guide("h", snappedY);
+      const now = rectOf(block);
+      const label: string[] = [];
+      if (snappedX != null && Math.abs(snappedX - size.width / 2) < 1) label.push("centred");
+      label.push(`${Math.round(now.l)}, ${Math.round(now.t)}`);
+      tip.textContent = label.join(" · ");
+      tip.style.display = "block";
+      tip.style.left = `${now.l}px`;
+      tip.style.top = `${Math.max(4, now.t - 30)}px`;
+    };
+    const up = () => {
+      drag = null;
+      clearGuides();
+      tip.style.display = "none";
+    };
+    handle.addEventListener("pointerdown", down);
+    handle.addEventListener("pointermove", move);
+    handle.addEventListener("pointerup", up);
+    handle.addEventListener("pointercancel", up);
+    stops.push(() => {
+      handle.removeEventListener("pointerdown", down);
+      handle.removeEventListener("pointermove", move);
+      handle.removeEventListener("pointerup", up);
+      handle.removeEventListener("pointercancel", up);
+    });
+  }
+  stops.push(clearGuides);
+  return () => stops.forEach((stop) => stop());
+}
+
 function cleanHtml(doc: Document): string {
   const copy = doc.body.cloneNode(true) as HTMLElement;
   copy.querySelectorAll("[contenteditable]").forEach((node) => node.removeAttribute("contenteditable"));
@@ -221,6 +395,7 @@ function cleanHtml(doc: Document): string {
     node.removeAttribute("title");
     (node as HTMLElement).style.cursor = "";
   });
+  copy.querySelectorAll(".sc-handle,.sc-remove,.sc-guide,.sc-tip").forEach((node) => node.remove());
   return copy.innerHTML;
 }
 
@@ -312,9 +487,14 @@ export const VisualFrame = React.forwardRef<VisualFrameHandle, Props>(function V
       if (!doc?.body) return;
       stopPhotos.current();
       setEditable(doc, on);
-      stopPhotos.current = setPhotoEditing(doc, on, () => scaleRef.current);
+      const stopPhoto = setPhotoEditing(doc, on, () => scaleRef.current);
+      const stopBlocks = setBlockEditing(doc, on, () => scaleRef.current, { width: visual.width, height: visual.height });
+      stopPhotos.current = () => {
+        stopPhoto();
+        stopBlocks();
+      };
     },
-    [],
+    [visual.width, visual.height],
   );
   React.useEffect(() => {
     applyEditing(!!editable);

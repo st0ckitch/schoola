@@ -32,6 +32,8 @@ export interface CanvasInput {
   seed: number;
   /** Shape photos are cropped into, where a layout leaves it open. */
   frame?: "circle" | "arch" | "leaf" | "rounded";
+  /** Blocks the marketer moved, as fractions of the canvas. */
+  nudges?: Record<string, { dx: number; dy: number }>;
 }
 
 export type FrameShape = "rect" | "circle" | "arch" | "rounded" | "leaf";
@@ -68,6 +70,7 @@ export class Canvas {
   readonly index: number;
   readonly total: number;
   readonly frame: "circle" | "arch" | "leaf" | "rounded";
+  readonly nudges: Record<string, { dx: number; dy: number }>;
   private parts: string[] = [];
   /** Areas already taken, so decorations keep out of them. */
   readonly taken: Rect[] = [];
@@ -83,6 +86,7 @@ export class Canvas {
     this.index = input.index;
     this.total = input.total;
     this.frame = input.frame ?? "circle";
+    this.nudges = input.nudges ?? {};
     // 4:5 posts show cropped to 3:4 in the profile grid (about 34 px off each side), so text keeps
     // well inside that. Stories and reels lose the top and bottom to the app's own interface.
     this.mx = this.kind === "landscape" ? 44 : 64 * this.u;
@@ -106,6 +110,13 @@ export class Canvas {
   }
   get wide() {
     return this.kind === "landscape";
+  }
+  /** The wrapper attributes and the shifted position of a block the marketer may move. */
+  block(name: string, x: number, y: number): { x: number; y: number; attrs: string } {
+    const nudge = this.nudges[name];
+    const dx = nudge ? nudge.dx * this.W : 0;
+    const dy = nudge ? nudge.dy * this.H : 0;
+    return { x: x + dx, y: y + dy, attrs: ` data-block="${name}" data-origin="${Math.round(x)},${Math.round(y)}"` };
   }
   get first() {
     return this.index === 0;
@@ -238,7 +249,8 @@ export function headlineHtml(c: Canvas, laid: { size: number; lines: LaidLine[] 
     .join("");
   const height = headlineHeight(laid.lines.length, size);
   c.taken.push({ x: align === "right" ? x + width - widest : x, y, w: Math.min(width, widest), h: height });
-  return { html: `<div style="position:absolute;left:${px(x)};top:${px(y)};width:${px(width)}">${rows}</div>`, height, width: widest, size };
+  const b = c.block(slot === "h" ? "headline" : slot, x, y);
+  return { html: `<div${b.attrs} style="position:absolute;left:${px(b.x)};top:${px(b.y)};width:${px(width)}">${rows}</div>`, height, width: widest, size };
 }
 
 /** A paragraph broken into lines that fit, at the largest size within the range. */
@@ -251,7 +263,8 @@ export function paragraphHtml(c: Canvas, text: string, x: number, y: number, wid
   const widest = Math.max(0, ...fitted.lines.map((line) => textWidth(line, fitted.size, opts.style)));
   const height = fitted.lines.length * fitted.size * lh;
   c.taken.push({ x, y, w: widest, h: height });
-  return { html: `<div style="position:absolute;left:${px(x)};top:${px(y)};width:${px(width)};color:${opts.color ?? c.theme.ink}">${rows}</div>`, height, width: widest, size: fitted.size };
+  const b = c.block(opts.slot, x, y);
+  return { html: `<div${b.attrs} style="position:absolute;left:${px(b.x)};top:${px(b.y)};width:${px(width)};color:${opts.color ?? c.theme.ink}">${rows}</div>`, height, width: widest, size: fitted.size };
 }
 
 export function paragraphHeight(text: string, width: number, opts: { style: TextStyle; max: number; min: number; maxLines: number; lineHeight?: number }): number {
@@ -315,7 +328,9 @@ export function chipStack(c: Canvas, chips: Chip[], x: number, y: number, opts: 
     c.taken.push({ x: side === "left" ? 0 : x - textW, y: top, w: textW + x + pad, h });
   });
   const height = chips.length ? chips.length * h + (chips.length - 1) * gap : 0;
-  return { html, height, width: widest, size };
+  // The whole stack moves as one block: a wrapper the size of the canvas carries the offset.
+  const b = c.block(opts.slot && opts.slot !== "chip" ? opts.slot : "chips", 0, 0);
+  return { html: html ? `<div${b.attrs} style="position:absolute;left:${px(b.x)};top:${px(b.y)};width:${px(c.W)};height:${px(c.H)};pointer-events:none"><div style="pointer-events:auto;display:contents">${html}</div></div>` : "", height, width: widest, size };
 }
 
 export const chipStackHeight = (count: number, size: number, gap?: number) => (count ? count * size * 1.24 + (count - 1) * (gap ?? size * 0.22) : 0);
@@ -330,8 +345,9 @@ export function ctaBox(c: Canvas, text: string, x: number, y: number, size: numb
   const pad = s * 0.5;
   const w = textWidth(text, s, style);
   c.taken.push({ x: bleed ? 0 : x - pad, y, w: (bleed ? x : pad) + w + pad, h });
+  const b = c.block("cta", bleed ? 0 : x - pad, y);
   return {
-    html: `<div style="position:absolute;left:${px(bleed ? 0 : x - pad)};top:${px(y)};height:${px(h)};padding:0 ${px(pad)} 0 ${px(bleed ? x : pad)};display:flex;align-items:center;background:${c.theme.bar};width:max-content"><span class="caps" data-slot="cta" style="${fontCss(style, s)}line-height:1;color:${c.theme.barInk};text-decoration:underline;text-decoration-thickness:${px(Math.max(2, s * 0.07))};text-underline-offset:${px(s * 0.16)};white-space:nowrap">${shown(text, style)}</span></div>`,
+    html: `<div${b.attrs} style="position:absolute;left:${px(b.x)};top:${px(b.y)};height:${px(h)};padding:0 ${px(pad)} 0 ${px(bleed ? x : pad)};display:flex;align-items:center;background:${c.theme.bar};width:max-content"><span class="caps" data-slot="cta" style="${fontCss(style, s)}line-height:1;color:${c.theme.barInk};text-decoration:underline;text-decoration-thickness:${px(Math.max(2, s * 0.07))};text-underline-offset:${px(s * 0.16)};white-space:nowrap">${shown(text, style)}</span></div>`,
     height: h,
     width: x + w + pad,
     size: s,
@@ -473,7 +489,8 @@ export function nameTag(c: Canvas, name: string, cx: number, y: number, opts: { 
   const height = lines.length * lineH + (opts.caps ? (lines.length - 1) * size * 0.08 : 0);
   const width = Math.max(...lines.map((line) => textWidth(line, size, style))) + size * 0.8;
   c.taken.push({ x: cx - width / 2, y, w: width, h: height });
-  return { html: `<div style="position:absolute;left:${px(cx - opts.maxWidth / 2)};top:${px(y)};width:${px(opts.maxWidth)}">${rows}</div>`, height, width, size };
+  const b = c.block(opts.slot, cx - opts.maxWidth / 2, y);
+  return { html: `<div${b.attrs} style="position:absolute;left:${px(b.x)};top:${px(b.y)};width:${px(opts.maxWidth)}">${rows}</div>`, height, width, size };
 }
 
 /** Scatters line doodles over the free parts of an area, clear of text and photos. */

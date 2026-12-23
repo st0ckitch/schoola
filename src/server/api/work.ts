@@ -317,7 +317,7 @@ route("PATCH", "visuals/:id", async (ctx) => {
   if (visual.spec && post && school) {
     // A layout keeps its design: the typed words go into its spec and it is drawn again, so the
     // text fits and every other size of the visual gets the same words.
-    const spec = applyEdits(normalizeSpec(visual.spec as Partial<SlideSpec>), body.html.slice(0, 400_000));
+    const spec = applyEdits(normalizeSpec(visual.spec as Partial<SlideSpec>), body.html.slice(0, 400_000), { before: visual.html ?? "", width: visual.width, height: visual.height });
     const all = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
     const georgian = contentLanguage(post.language, school).primary === "Georgian";
     const photos = await preparePhotos(photosOf(spec));
@@ -408,6 +408,25 @@ route("POST", "posts/:id/cover", async (ctx) => {
   update("posts", post.id, { updated_at: now() });
   const fresh = list<Post>("posts", `${POST_SELECT} WHERE p.id = ?`, post.id)[0];
   return { ...fresh, cover: !!specs[only ?? 0]?.cover, visuals: visualsOf(post.id) };
+});
+
+/** Brings back the text the marketer removed and puts moved blocks back where the layout had them. */
+route("POST", "visuals/:id/reset-edits", async (ctx) => {
+  const visual = find<VisualRow>("visuals", ctx.params.id);
+  if (!visual || !visual.spec) throw notFound("Visual not found");
+  const post = find<Post>("posts", visual.post_id);
+  const school = post ? find<School>("schools", post.school_id) : undefined;
+  if (!post || !school) throw notFound("Post not found");
+  const spec = normalizeSpec(visual.spec as Partial<SlideSpec>);
+  delete spec.hidden;
+  delete spec.nudges;
+  const all = list<VisualRow>("visuals", "SELECT * FROM visuals WHERE post_id = ? ORDER BY idx", post.id);
+  const georgian = contentLanguage(post.language, school).primary === "Georgian";
+  const photos = await preparePhotos(photosOf(spec));
+  const html = renderSlide(spec, { school, georgian, width: visual.width, height: visual.height, photos, index: visual.idx, total: all.length, seed: post.id });
+  removeStored(visual.export_path);
+  update("visuals", visual.id, { html, spec, export_path: null, updated_at: now() });
+  return presentVisual(find<VisualRow>("visuals", visual.id)!);
 });
 
 /** Draws layouts from specs as given, for previews and for checking the layouts themselves. */

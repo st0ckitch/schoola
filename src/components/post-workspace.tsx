@@ -345,6 +345,21 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
             <MenuItem icon={<RefreshCw />} disabled={generating} onSelect={() => run({ target: "all" })}>
               Regenerate everything
             </MenuItem>
+            {visual && visual.kind === "html" && visual.spec && ((visual.spec as { hidden?: unknown[] }).hidden?.length || Object.keys((visual.spec as { nudges?: object }).nudges ?? {}).length) ? (
+              <MenuItem
+                icon={<Undo2 />}
+                disabled={generating}
+                onSelect={async () => {
+                  const updated = await attempt(() => api<Visual>(`visuals/${visual.id}/reset-edits`, { body: {} }));
+                  if (updated) {
+                    toast.success("Removed text is back and blocks are where the layout put them");
+                    void mutate();
+                  }
+                }}
+              >
+                Reset text edits on this slide
+              </MenuItem>
+            ) : null}
             {post.status !== "draft" && !generating ? (
               <MenuItem icon={<Undo2 />} onSelect={() => setStatus("draft")}>
                 Back to draft
@@ -445,7 +460,7 @@ export function PostWorkspace({ postId, onDeleted }: { postId: string; onDeleted
                         Done editing
                       </Button>
                     ) : (
-                      <Tooltip label="Click into the visual to retype its text; drag a photo to move it, scroll on it to zoom">
+                      <Tooltip label="Retype any text, remove a line with its ×, drag a block by its handle (it snaps to the centre and the margins), move a photo or scroll on it to zoom">
                         <Button size="sm" icon={<PenLine />} disabled={generating} onClick={() => setEditing(true)}>
                           Edit
                         </Button>
