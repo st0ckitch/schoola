@@ -687,7 +687,12 @@ function logoPlate(c: Canvas, x: number, y: number, share: number): { html: stri
   if (!box.h) return { html: "", bottom: y };
   const padX = 28 * c.u;
   const padY = 22 * c.u;
-  const html = `<div style="position:absolute;left:0;top:0;width:${px(x + box.w + padX)};height:${px(y + box.h + padY)};background:${c.theme.bg};border-bottom-right-radius:${px(30 * c.u)}"></div>${logoHtml(c, x, y, box.w).html}`;
+  // A corner tab in the brand colour, its outer corners rounded into the photo so it reads as part of the frame.
+  const r = 34 * c.u;
+  const w = x + box.w + padX;
+  const h = y + box.h + padY;
+  const tab = `<div style="position:absolute;left:0;top:0;width:${px(w)};height:${px(h)};background:${c.theme.bg};border-bottom-right-radius:${px(r)}"></div>` + `<svg xmlns="http://www.w3.org/2000/svg" width="${(r * 2).toFixed(0)}" height="${(r * 2).toFixed(0)}" viewBox="0 0 2 2" style="position:absolute;left:${px(w)};top:0"><path d="M0 0H1A1 1 0 0 0 0 1Z" fill="${c.theme.bg}"/></svg>` + `<svg xmlns="http://www.w3.org/2000/svg" width="${(r * 2).toFixed(0)}" height="${(r * 2).toFixed(0)}" viewBox="0 0 2 2" style="position:absolute;left:0;top:${px(h)}"><path d="M0 0V1A1 1 0 0 1 1 0Z" fill="${c.theme.bg}"/></svg>`;
+  const html = `${tab}${logoHtml(c, x, y, box.w).html}`;
   return { html, bottom: y + box.h };
 }
 
@@ -695,7 +700,9 @@ function split(c: Canvas, s: SlideSpec) {
   const t = c.theme;
   const { W, u } = c;
   const photo = mainPhoto(c, s);
-  const top = c.kind === "portrait" || c.kind === "vertical";
+  // The photo goes on top wherever the canvas is tall enough; only the wide format puts it beside
+  // the text, where a side panel still shows most of a landscape photo.
+  const top = !c.wide;
   fit(c, (k) => {
     const draws: Draw[] = [];
     let overflow = 0;
@@ -704,7 +711,11 @@ function split(c: Canvas, s: SlideSpec) {
     let textW: number;
     let bleed = true;
     if (top) {
-      const photoBottom = c.vt + c.vh * (c.kind === "vertical" ? 0.47 : 0.5);
+      // A landscape photo wants a wider, shorter panel; a portrait one a taller panel.
+      const info = photo ? c.photos.get(photo.id) : undefined;
+      const ratio = info ? info.width / info.height : 1;
+      const share = c.kind === "vertical" ? (ratio > 1.3 ? 0.42 : 0.5) : c.kind === "square" ? (ratio > 1.3 ? 0.46 : 0.54) : ratio > 1.3 ? 0.46 : 0.54;
+      const photoBottom = c.vt + c.vh * share;
       draws.push(() => photoPanel(c, photo, { x: 0, y: 0, w: W, h: photoBottom }, "bottom"));
       if (showLogo(c)) draws.push(() => logoPlate(c, c.mx, c.safeTop, 0.26).html);
       x = c.mx;
