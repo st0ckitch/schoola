@@ -3,7 +3,7 @@ import type { User } from "@/lib/types";
 import { logActivity } from "../activity";
 import { clearCookie, createSession, createUser, currentUser, destroySession, hashPassword, sessionCookie, userCount, verifyPassword } from "../auth";
 import { all, get, remove, run } from "../db";
-import { HttpError, badRequest, requireString, route } from "../http";
+import { HttpError, badRequest, notFound, requireString, route } from "../http";
 import { patchSettings } from "../settings";
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -90,6 +90,22 @@ route(
 // ---- Team -----------------------------------------------------------------------
 
 route("GET", "users", () => all<User>("SELECT id, email, name, role, created_at, last_login_at FROM users ORDER BY created_at"), { admin: true });
+
+/** An admin sets a new password for someone who lost theirs; their sessions are ended. */
+route(
+  "POST",
+  "users/:id/password",
+  async (ctx) => {
+    const target = get<User>("SELECT id, email, name, role, created_at, last_login_at FROM users WHERE id = ?", ctx.params.id);
+    if (!target) throw notFound("User not found");
+    const body = await ctx.json();
+    run("UPDATE users SET password_hash = ? WHERE id = ?", hashPassword(validPassword(body.password)), target.id);
+    run("DELETE FROM sessions WHERE user_id = ?", target.id);
+    logActivity({ user: ctx.user, type: "settings.team", title: `Reset the password of ${target.name}` });
+    return { ok: true };
+  },
+  { admin: true },
+);
 
 route(
   "POST",
